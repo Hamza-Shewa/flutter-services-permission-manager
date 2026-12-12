@@ -21,7 +21,7 @@ function installerOptions(extensionRoot: string): CodexMcpInstallerOptions {
     extensionRoot,
     configuredCodexExecutable: configuration.get<string>("codexExecutable"),
     configuredClaudeExecutable: configuration.get<string>("claudeExecutable"),
-    configuredGeminiExecutable: configuration.get<string>("geminiExecutable"),
+    configuredAntigravityExecutable: configuration.get<string>("antigravityExecutable"),
   };
 }
 
@@ -30,7 +30,9 @@ function installerOptions(extensionRoot: string): CodexMcpInstallerOptions {
  * so it needs no separate connection. Only report it when both halves exist.
  */
 function builtInAgent(extensionRoot: string): { available: boolean; label: string } {
-  const hasProviderApi = typeof (vscode.lm as Partial<typeof vscode.lm>).registerMcpServerDefinitionProvider === "function";
+  // `vscode.lm` itself does not exist before VS Code 1.90.
+  const lm = (vscode as { lm?: Partial<typeof vscode.lm> }).lm;
+  const hasProviderApi = typeof lm?.registerMcpServerDefinitionProvider === "function";
   const hasServer = fs.existsSync(path.join(extensionRoot, "mcp-server", "out", "index.js"));
   const hasCopilot = !!vscode.extensions.getExtension("GitHub.copilot-chat");
   return { available: hasProviderApi && hasServer && hasCopilot, label: "GitHub Copilot (agent mode)" };
@@ -47,6 +49,7 @@ export async function handleCheckMcpClients(ref: WebviewRef, extensionRoot: stri
       clients: [],
       manualConfig: "",
       error: toErrorMessage(error),
+      builtInAgent: builtInAgent(extensionRoot),
     });
   }
 }
@@ -56,12 +59,13 @@ export async function handleInstallMcpClient(
   extensionRoot: string,
   client: McpClientId,
 ): Promise<void> {
-  if (!["codex", "claude", "gemini", "cursor"].includes(client)) {
+  if (!["codex", "claude", "antigravity", "cursor"].includes(client)) {
     ref.webview.postMessage({
       type: "mcpClientsStatus",
       clients: [],
       manualConfig: "",
       error: "Unsupported MCP client.",
+      builtInAgent: builtInAgent(extensionRoot),
     });
     return;
   }
@@ -84,7 +88,7 @@ export async function handleInstallMcpClient(
         : item);
       ref.webview.postMessage({ type: "mcpClientsStatus", ...status, clients, builtInAgent: builtInAgent(extensionRoot) });
     } else {
-      ref.webview.postMessage({ type: "mcpClientsStatus", clients: [], manualConfig: "", error: message });
+      ref.webview.postMessage({ type: "mcpClientsStatus", clients: [], manualConfig: "", error: message, builtInAgent: builtInAgent(extensionRoot) });
     }
   }
 }
@@ -100,6 +104,7 @@ export async function handleCopyMcpConfig(ref: WebviewRef, extensionRoot: string
       clients: [],
       manualConfig: "",
       error: toErrorMessage(error),
+      builtInAgent: builtInAgent(extensionRoot),
     });
   }
 }

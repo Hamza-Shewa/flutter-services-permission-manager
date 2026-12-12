@@ -6,7 +6,7 @@ import { ProcessError as CommandError, runProcess } from "../../core/utils/proce
 
 export { buildProcessInvocation, type ProcessInvocation } from "../../core/utils/process.js";
 
-/** `gemini mcp add` starts Node, reads settings and can touch the network on a cold start; 20s was too tight. */
+/** A client's `mcp add` starts Node, reads settings and can touch the network on a cold start; 20s was too tight. */
 const COMMAND_TIMEOUT_MS = 60_000;
 const MAX_OUTPUT_BYTES = 1024 * 1024;
 
@@ -26,12 +26,19 @@ export interface CodexMcpInstallerOptions {
   extensionRoot: string;
   configuredCodexExecutable?: string;
   configuredClaudeExecutable?: string;
-  configuredGeminiExecutable?: string;
+  configuredAntigravityExecutable?: string;
   /** Overrides the user config root for tests and managed environments. */
   userHome?: string;
 }
 
-export type McpClientId = "codex" | "claude" | "gemini" | "cursor";
+export type McpClientId = "codex" | "claude" | "antigravity" | "cursor";
+
+/** The command each client's CLI is started with. Antigravity's CLI is `agy`; `antigravity` is the desktop app. */
+const CLIENT_EXECUTABLES: Record<Exclude<McpClientId, "codex">, string> = {
+  claude: "claude",
+  antigravity: "agy",
+  cursor: "cursor",
+};
 
 export interface McpClientStatus extends CodexMcpInstallStatus {
   id: McpClientId;
@@ -81,7 +88,7 @@ function sameArguments(actual: string[] | undefined, expected: string[]): boolea
 
 /**
  * The single, user-level registration name. It is short on purpose: clients prefix tool names with
- * the server name and Gemini truncates fully qualified names above 63 characters.
+ * the server name, and some truncate fully qualified names above 63 characters.
  */
 export const MCP_SERVER_NAME = "flutter-config-manager";
 
@@ -125,7 +132,7 @@ function versionedDirectories(root: string): string[] {
 }
 
 /**
- * Where Node-based CLIs (gemini, codex, claude) and the `node` they need usually live. An editor started
+ * Where agent CLIs (codex, claude, agy) and the `node` the Node-based ones need usually live. An editor started
  * from the macOS Dock or a Linux launcher inherits a minimal PATH that contains none of the version-manager
  * directories, even though the same tools work in a terminal.
  */
@@ -149,6 +156,8 @@ export function toolDirectories(
     add(env.APPDATA && path.join(env.APPDATA, "npm"));
     add(env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, "Volta", "bin"));
     add(env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, "pnpm"));
+    // Antigravity's Windows installer puts agy.exe here.
+    add(env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, "agy", "bin"));
     return [...new Set(directories)];
   }
 
@@ -275,7 +284,7 @@ export function describeCommandFailure(error: unknown): string {
     .trim();
   if (error instanceof CommandError) {
     if (error.timedOut) {
-      return `the command did not finish within ${COMMAND_TIMEOUT_MS / 1000}s. Run it once in a terminal (for example "gemini mcp list") to see what it is waiting for.`;
+      return `the command did not finish within ${COMMAND_TIMEOUT_MS / 1000}s. Run it once in a terminal (for example "claude mcp list") to see what it is waiting for.`;
     }
     const detail = clean(error.stderr) || clean(error.stdout);
     if (detail) {
@@ -494,7 +503,7 @@ interface PortableRegistration {
 const CLIENT_LABELS: Record<McpClientId, string> = {
   codex: "Codex",
   claude: "Claude Code",
-  gemini: "Gemini CLI",
+  antigravity: "Antigravity CLI",
   cursor: "Cursor",
 };
 
@@ -529,7 +538,7 @@ function portableDefinitionIsCurrent(
 }
 
 /**
- * Client settings files (Gemini's in particular) may contain comments and trailing commas.
+ * Client settings files may contain comments and trailing commas.
  * Strings are respected, so URLs and paths containing `//` survive.
  */
 export function parseJsonc(text: string): unknown {
@@ -567,7 +576,10 @@ function readJsonMcpConfig(configPath: string): JsonMcpConfig {
   if (!fs.existsSync(configPath)) { return {}; }
   let parsed: unknown;
   try {
-    parsed = parseJsonc(fs.readFileSync(configPath, "utf8"));
+    const text = fs.readFileSync(configPath, "utf8");
+    // Antigravity creates its mcp_config.json as a zero-byte file; that means "no servers", not "broken".
+    if (!text.trim()) { return {}; }
+    parsed = parseJsonc(text);
   } catch (error) {
     throw new Error(`${configPath} is not valid JSON (${error instanceof Error ? error.message : String(error)}). Fix or remove it, then check again.`);
   }
@@ -601,11 +613,6 @@ function legacyEntries(config: JsonMcpConfig): string[] {
   return Object.keys(config.mcpServers || {}).filter(isLegacyServerName);
 }
 
-/** Gemini CLI relocates its ~/.gemini directory when GEMINI_CLI_HOME is set. */
-function geminiHome(options?: CodexMcpInstallerOptions): string {
-  return options?.userHome || process.env.GEMINI_CLI_HOME || os.homedir();
-}
-
 function userConfigPath(
   client: Exclude<McpClientId, "codex">,
   options?: CodexMcpInstallerOptions,
@@ -615,55 +622,37 @@ function userConfigPath(
     const root = process.env.CLAUDE_CONFIG_DIR || home;
     return path.join(root, ".claude.json");
   }
-  if (client === "gemini") {
-    return path.join(geminiHome(options), ".gemini", "settings.json");
+  if (client === "antigravity") {
+    // The global file the Antigravity CLI (agy) and the Antigravity app both read. Google kept the ~/.gemini root.
+    return path.join(home, ".gemini", "config", "mcp_config.json");
   }
   return path.join(home, ".cursor", "mcp.json");
 }
 
+function configuredExecutable(id: Exclude<McpClientId, "codex">, options: CodexMcpInstallerOptions): string | undefined {
+  return id === "claude" ? options.configuredClaudeExecutable
+    : id === "antigravity" ? options.configuredAntigravityExecutable
+      : undefined;
+}
+
 /**
- * Gemini CLI switches off user-level MCP servers in folders it does not trust, and says so only in
- * its own output. Returns a hint when the open workspace is not covered by ~/.gemini/trustedFolders.json.
+ * Whether the client is on this machine. Antigravity also counts when its config folder exists: the
+ * desktop app creates it and reads the same file, and `agy` is often missing from an editor's PATH.
  */
-export function geminiFolderTrustNote(projectRoot: string | undefined, userHome: string): string | undefined {
-  if (!projectRoot) { return undefined; }
-  try {
-    const settingsPath = path.join(userHome, ".gemini", "settings.json");
-    if (fs.existsSync(settingsPath)) {
-      const settings = parseJsonc(fs.readFileSync(settingsPath, "utf8")) as { security?: { folderTrust?: { enabled?: boolean } } };
-      if (settings?.security?.folderTrust?.enabled === false) { return undefined; }
-    }
-    const trustPath = path.join(userHome, ".gemini", "trustedFolders.json");
-    const rules = fs.existsSync(trustPath)
-      ? parseJsonc(fs.readFileSync(trustPath, "utf8")) as Record<string, string>
-      : {};
-    const target = normalizeForComparison(path.resolve(projectRoot));
-    const within = (parent: string) => target === parent || target.startsWith(parent.endsWith(path.sep) ? parent : parent + path.sep);
-    let trusted = false;
-    for (const [rulePath, level] of Object.entries(rules)) {
-      const normalized = normalizeForComparison(path.resolve(rulePath));
-      if (level === "TRUST_FOLDER" && within(normalized)) { trusted = true; }
-      if (level === "TRUST_PARENT" && within(normalizeForComparison(path.dirname(path.resolve(rulePath))))) { trusted = true; }
-    }
-    for (const [rulePath, level] of Object.entries(rules)) {
-      if (level === "DO_NOT_TRUST" && within(normalizeForComparison(path.resolve(rulePath)))) { trusted = false; }
-    }
-    return trusted ? undefined
-      : `Gemini disables user-level MCP servers in folders it does not trust. Run gemini in ${projectRoot} and trust the folder (or add it to ~/.gemini/trustedFolders.json), otherwise the tools will not appear there.`;
-  } catch {
-    return undefined;
+function clientDetected(id: Exclude<McpClientId, "codex">, options: CodexMcpInstallerOptions): boolean {
+  if (resolveExecutable(CLIENT_EXECUTABLES[id], configuredExecutable(id, options))) {
+    return true;
   }
+  return id === "antigravity" && fs.existsSync(path.dirname(userConfigPath(id, options)));
 }
 
 function portableStatus(
   id: Exclude<McpClientId, "codex">,
   config: JsonMcpConfig,
   registration: PortableRegistration,
-  executable: string | undefined,
-  options?: CodexMcpInstallerOptions,
+  detected: boolean,
 ): McpClientStatus {
   const label = CLIENT_LABELS[id];
-  const detected = !!executable;
   const canInstall = id === "cursor" || detected;
   const current = config.mcpServers?.[registration.serverName];
   const legacy = legacyEntries(config);
@@ -685,14 +674,11 @@ function portableStatus(
     };
   }
   if (current) {
-    const note = id === "gemini"
-      ? geminiFolderTrustNote(options?.projectRoot, geminiHome(options))
-      : undefined;
     return {
       id, label, detected, canInstall,
       state: "installed",
       serverName: registration.serverName,
-      message: `Installed in ${label}'s user configuration; it serves the project ${label} is started in.${note ? ` ${note}` : ""}`,
+      message: `Installed in ${label}'s user configuration; it serves the project ${label} is started in.`,
     };
   }
   return {
@@ -711,10 +697,8 @@ async function checkPortableClient(
 ): Promise<McpClientStatus> {
   try {
     const registration = portableRegistration(options, id);
-    const configured = id === "claude" ? options.configuredClaudeExecutable : options.configuredGeminiExecutable;
-    const executable = resolveExecutable(id, configured);
     const config = readJsonMcpConfig(userConfigPath(id, options));
-    return portableStatus(id, config, registration, executable, options);
+    return portableStatus(id, config, registration, clientDetected(id, options));
   } catch (error) {
     return {
       id,
@@ -722,7 +706,7 @@ async function checkPortableClient(
       state: "error",
       serverName: MCP_SERVER_NAME,
       message: error instanceof Error ? error.message : String(error),
-      detected: !!resolveExecutable(id),
+      detected: clientDetected(id, options),
       canInstall: false,
     };
   }
@@ -746,17 +730,17 @@ export function createUniversalMcpConfig(options: CodexMcpInstallerOptions): str
 export async function checkMcpClients(
   options: CodexMcpInstallerOptions,
 ): Promise<McpClientsStatus> {
-  const [codex, claude, gemini, cursor] = await Promise.all([
+  const [codex, claude, antigravity, cursor] = await Promise.all([
     checkCodexMcpInstallation(options),
     checkPortableClient("claude", options),
-    checkPortableClient("gemini", options),
+    checkPortableClient("antigravity", options),
     checkPortableClient("cursor", options),
   ]);
   return {
     clients: [
       { ...codex, id: "codex", label: CLIENT_LABELS.codex, detected: codex.state !== "unavailable" },
       claude,
-      gemini,
+      antigravity,
       cursor,
     ],
     manualConfig: createUniversalMcpConfig(options),
@@ -764,12 +748,11 @@ export async function checkMcpClients(
 }
 
 async function installCliClient(
-  id: "claude" | "gemini",
+  id: "claude",
   options: CodexMcpInstallerOptions,
   registration: PortableRegistration,
 ): Promise<McpClientStatus> {
-  const configured = id === "claude" ? options.configuredClaudeExecutable : options.configuredGeminiExecutable;
-  const executable = resolveExecutable(id, configured);
+  const executable = resolveExecutable(CLIENT_EXECUTABLES[id], configuredExecutable(id, options));
   if (!executable) {
     throw new Error(`${CLIENT_LABELS[id]} CLI was not found. Install it or configure its executable path in Flutter Config Manager settings.`);
   }
@@ -778,7 +761,7 @@ async function installCliClient(
   const current = before.mcpServers?.[registration.serverName];
   const legacy = legacyEntries(before);
   if (current && portableDefinitionIsCurrent(current, registration) && legacy.length === 0) {
-    return portableStatus(id, before, registration, executable, options);
+    return portableStatus(id, before, registration, true);
   }
 
   const stale = [...legacy, ...(current ? [registration.serverName] : [])];
@@ -797,58 +780,62 @@ async function installCliClient(
   }
 
   const after = readJsonMcpConfig(configPath);
-  const status = portableStatus(id, after, registration, executable, options);
+  const status = portableStatus(id, after, registration, true);
   if (status.state !== "installed") {
     throw new Error(`${CLIENT_LABELS[id]} accepted the command, but its user-level MCP registration could not be verified in ${configPath}.`);
   }
   return { ...status, restartRequired: true };
 }
 
-/** Official Claude and Gemini CLI argument layouts differ around stdio args. */
+/** Claude Code's documented `mcp add` layout for a user-scope stdio server. */
 export function buildUserScopedMcpAddArguments(
-  id: "claude" | "gemini",
+  _id: "claude",
   serverName: string,
   runtimeExecutable: string,
   serverArgs: string[],
 ): string[] {
-  return id === "claude"
-    ? [
-      "mcp", "add", "--scope", "user", "--transport", "stdio", serverName,
-      "-e", "ELECTRON_RUN_AS_NODE=1", "--", runtimeExecutable, ...serverArgs,
-    ]
-    // Env last: Gemini versions whose parser lets an array option keep consuming words would otherwise
-    // swallow the server name and command that follow `-e KEY=value`.
-    : [
-      "mcp", "add", "--scope", "user", "--transport", "stdio",
-      serverName, runtimeExecutable, ...serverArgs, "-e", "ELECTRON_RUN_AS_NODE=1",
-    ];
+  return [
+    "mcp", "add", "--scope", "user", "--transport", "stdio", serverName,
+    "-e", "ELECTRON_RUN_AS_NODE=1", "--", runtimeExecutable, ...serverArgs,
+  ];
 }
 
-function installCursorClient(
+/**
+ * Clients whose user-level registration is a documented `mcpServers` JSON file that we edit in place:
+ * Cursor (`~/.cursor/mcp.json`) and Antigravity (`~/.gemini/config/mcp_config.json`). Other servers in
+ * the file are kept. Antigravity's schema has no `type` field, so none is written for it.
+ */
+function installJsonFileClient(
+  id: "cursor" | "antigravity",
   registration: PortableRegistration,
   options: CodexMcpInstallerOptions,
 ): McpClientStatus {
-  const configPath = userConfigPath("cursor", options);
+  const label = CLIENT_LABELS[id];
+  const detected = clientDetected(id, options);
+  if (id === "antigravity" && !detected) {
+    throw new Error(`${label} was not found. Install it (the command is agy), or set its executable path in Flutter Config Manager settings.`);
+  }
+  const configPath = userConfigPath(id, options);
   const config = readJsonMcpConfig(configPath);
   const current = config.mcpServers?.[registration.serverName];
   const legacy = legacyEntries(config);
   if (current && portableDefinitionIsCurrent(current, registration) && legacy.length === 0) {
-    return portableStatus("cursor", config, registration, resolveExecutable("cursor"), options);
+    return portableStatus(id, config, registration, detected);
   }
   config.mcpServers = config.mcpServers || {};
   for (const name of legacy) {
     delete config.mcpServers[name];
   }
   config.mcpServers[registration.serverName] = {
-    type: "stdio",
+    ...(id === "cursor" ? { type: "stdio" } : {}),
     command: registration.runtimeExecutable,
     args: registration.args,
     env: registration.env,
   };
   writeJsonMcpConfig(configPath, config);
-  const status = portableStatus("cursor", readJsonMcpConfig(configPath), registration, resolveExecutable("cursor"), options);
+  const status = portableStatus(id, readJsonMcpConfig(configPath), registration, clientDetected(id, options));
   if (status.state !== "installed") {
-    throw new Error("Cursor's global MCP registration could not be verified.");
+    throw new Error(`${label}'s user-level MCP registration could not be verified in ${configPath}.`);
   }
   return { ...status, restartRequired: true };
 }
@@ -862,8 +849,8 @@ export async function installMcpClient(
     return { ...status, id: client, label: CLIENT_LABELS[client], detected: true };
   }
   const registration = portableRegistration(options, client);
-  if (client === "cursor") {
-    return installCursorClient(registration, options);
+  if (client === "cursor" || client === "antigravity") {
+    return installJsonFileClient(client, registration, options);
   }
   return installCliClient(client, options, registration);
 }
