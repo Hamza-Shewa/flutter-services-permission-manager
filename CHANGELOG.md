@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-12
+
 ### Fixed
 
 - Splash: a splash screen made by hand or in Xcode is now detected and can be replaced. Android reads the image `launch_background.xml` shows (any `@drawable`/`@mipmap` name, on a color or solid-shape background) and rewrites every `launch_background.xml` variant, `drawable-v26` included, replacing the old logo instead of adding a second. iOS uses the image set the launch storyboard shows (not only `LaunchImage`), writes into the file names its `Contents.json` lists, and stores the background color as sRGB.
