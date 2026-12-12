@@ -41,6 +41,8 @@ export type ContractStatus = "complete" | "declaredNotForwarded" | "missing";
 
 export interface SemanticsContract {
   identifier?: ContractParam;
+  /** Set when the widget takes one identifier parameter per control (`primarySemanticsIdentifier`, ...): all of them. */
+  identifiers?: ContractParam[];
   /**
    * For widgets with several controls: a prefix each inner identifier is built from
    * (`'$semanticsIdentifierPrefix.undo'`), so every instance stays unique.
@@ -123,6 +125,13 @@ export interface SemanticsEvidence {
   argumentInsert?: { offset: number; leadingComma: boolean; empty: boolean };
   /** True when the identifier/label above came from the widget's own parameters, not a wrapping `Semantics`. */
   viaWidgetContract?: boolean;
+  /**
+   * Set when nothing at this line carries the identifier, but the control is identified all the same:
+   *  - `call-sites`: every call site of the owning widget is wrapped in an identified `Semantics`,
+   *  - `definition`: the invoked widget identifies its single control itself. When that identifier is one
+   *    literal and the widget is built several times together, `automation` is `duplicate` instead of `present`.
+   */
+  identifiedBy?: "call-sites" | "definition";
   localizedCandidates: string[];
 }
 
@@ -139,6 +148,40 @@ export interface InteractiveFinding {
   automation: AutomationState;
   suggestedIdentifier: string;
   opaqueReason?: string;
+  /** Why this expression cannot simply be wrapped in `Semantics` (it sits in a slot that needs another type). */
+  wrapBlockedReason?: string;
+  /**
+   * Set on a tap surface (GestureDetector, InkWell) that wraps exactly one text input: the two are one
+   * logical control, so the input is not reported separately.
+   */
+  tapSurfaceFor?: { widgetType: string; line: number };
+  /**
+   * Constructor parameters of the owning widget that switch this control on: an optional tap handler it
+   * forwards, or a flag it is built under. A call that passes none of them builds no control.
+   */
+  activatedBy?: string[];
+  /**
+   * Set when this expression is built once per item (`itemBuilder`, `.map`, `List.generate`, `for`), so one
+   * source line becomes several controls. A literal identifier written there is the same on all of them.
+   * The per-item construct is around this line, unless `repeatedAt` is set.
+   */
+  repeatedBy?: "itemBuilder" | "List.generate" | "map" | "for";
+  /**
+   * Set with `repeatedBy` when the per-item construct is not around this line: it is around the call named
+   * here, which builds the widget this control is written in (a row widget in an item builder, directly or
+   * through the widgets that build it), or calls the method of this class that builds the control.
+   * `repeatedBy` then says what kind of construct stands there.
+   */
+  repeatedAt?: { path: string; line: number };
+  /** Other calls to the same widget that are built side by side with this one, in one list or argument list. */
+  sideBySide?: number;
+  /**
+   * Why `automation` is `duplicate`: the same literal is written on several findings, a literal is written
+   * where one line builds many controls (around this line, or at `repeatedAt`), or several instances that
+   * are on screen together export one identifier (a widget with a literal of its own built several times
+   * next to each other, or two calls that give it the same values for the identifier it builds).
+   */
+  duplicateReason?: "same-literal" | "built-per-item" | "side-by-side";
   inConstContext?: boolean;
   role: FindingRole;
   remediation: Remediation;
@@ -171,8 +214,17 @@ export interface SharedWidgetSummary {
   wraps: string[];
   interactiveRootLines: number[];
   existingSemanticsLine?: number;
-  /** Constructor parameters to add, e.g. `required String semanticsIdentifier`. */
+  /**
+   * Constructor parameters to add or to make required: `required String semanticsIdentifier`,
+   * `make semanticsIdentifier required`. For a widget whose `activatedBy` parameters are all optional the
+   * identifier is never asked to be required: a missing one is `String? semanticsIdentifier`, an optional
+   * one is left as it is.
+   */
   requiredParamsToAdd: string[];
+  /** The widget writes the identifier of its control itself, so it needs no identifier parameter. */
+  identifiedInside?: boolean;
+  /** Constructor parameters that switch the control on; calls that pass none of them are not controls. */
+  activatedBy?: string[];
 }
 
 export interface InteractiveFileGroup {

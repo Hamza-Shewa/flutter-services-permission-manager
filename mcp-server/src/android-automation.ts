@@ -5,11 +5,10 @@ import * as https from "node:https";
 import * as os from "node:os";
 import * as path from "node:path";
 import { spawnSync } from "node:child_process";
-import { XMLParser } from "fast-xml-parser";
 import { z } from "zod";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 
-import { flattenInteractiveFindings, scanInteractives } from "../../out/features/semantics/index.js";
+import { flattenInteractiveFindings, resolveRuntimeIdentifiers, scanInteractives } from "../../out/features/semantics/index.js";
 import { checkFlutterVersion, findFlutterExecutable, probeFlutterVersion } from "../../out/core/shared/flutter-locator.js";
 
 const DEFAULT_APPIUM_URL = "http://127.0.0.1:4723";
@@ -302,35 +301,21 @@ export async function startAndroidSessionTool(root: string, args: Record<string,
   return textResult({ ok: true, sessionId: id, platform: "Android", automationName: "UiAutomator2", flutterVersion });
 }
 
-function collectRuntimeNodes(value: unknown, output: Array<Record<string, unknown>>): void {
-  if (Array.isArray(value)) {
-    value.forEach((item) => collectRuntimeNodes(item, output));
-    return;
-  }
-  if (!value || typeof value !== "object") {
-    return;
-  }
-  const record = value as Record<string, unknown>;
-  if (typeof record["resource-id"] === "string" && record["resource-id"]) {
-    output.push({
-      identifier: record["resource-id"],
-      text: record.text,
-      contentDescription: record["content-desc"],
-      className: record.class,
-      enabled: record.enabled,
-      clickable: record.clickable,
-      bounds: record.bounds,
-    });
-  }
-  Object.values(record).forEach((item) => collectRuntimeNodes(item, output));
-}
-
 export async function inspectRuntimeTool(root: string, args: Record<string, unknown>): Promise<CallToolResult> {
   const session = sessionFor(String(args.sessionId));
-  const source = await sourceFor(session);
-  const parsed = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: "" }).parse(source);
-  const nodes: Array<Record<string, unknown>> = [];
-  collectRuntimeNodes(parsed, nodes);
+  // Each identifier is resolved to the control it names: Flutter puts the identifier of a wrapped SDK
+  // button on a parent node, so the button's own state and label are one level down.
+  const nodes = resolveRuntimeIdentifiers(await sourceFor(session)).map((node) => ({
+    identifier: node.identifier,
+    role: node.role,
+    type: node.type,
+    text: node.label,
+    className: node.className,
+    enabled: node.enabled,
+    clickable: node.clickable,
+    bounds: node.bounds ? `[${node.bounds.left},${node.bounds.top}][${node.bounds.right},${node.bounds.bottom}]` : null,
+    controlsInside: node.controlsInside,
+  }));
   const counts = new Map<string, number>();
   nodes.forEach((node) => counts.set(String(node.identifier), (counts.get(String(node.identifier)) ?? 0) + 1));
   const staticScan = await scanInteractives(root);
@@ -425,16 +410,31 @@ export async function assertRuntimeTool(args: Record<string, unknown>): Promise<
   const desired = String(args.state);
   const elements = await exactElements(session, identifier);
   let matches = desired === "present" ? elements.length === 1 : desired === "absent" ? elements.length === 0 : false;
+  let readFrom: string | undefined;
   if (desired === "enabled" || desired === "disabled") {
     const element = await exactElement(session, identifier);
-    const result = await requestAppium(session.appiumUrl, "GET", `session/${session.appiumSessionId}/element/${element}/attribute/enabled`) as { value?: string | boolean };
-    const enabled = result.value === true || result.value === "true";
+    // The identified node of a wrapped SDK button is a plain parent that always reads enabled, so the
+    // state comes from the control the identifier names.
+    const resolved = resolveRuntimeIdentifiers(await sourceFor(session)).filter((node) => node.identifier === identifier);
+    const node = resolved.length === 1 ? resolved[0] : undefined;
+    if (node?.role === "container") {
+      throw new Error(`${identifier} is on a container with ${node.controlsInside} controls, so it has no enabled state of its own. Assert the identifier of one control.`);
+    }
+    let enabled: boolean;
+    if (node) {
+      enabled = node.enabled;
+      readFrom = node.role === "wrapper" ? "control inside the identified node" : "identified node";
+    } else {
+      const result = await requestAppium(session.appiumUrl, "GET", `session/${session.appiumSessionId}/element/${element}/attribute/enabled`) as { value?: string | boolean };
+      enabled = result.value === true || result.value === "true";
+      readFrom = "identified node";
+    }
     matches = desired === "enabled" ? enabled : !enabled;
   }
   if (!matches) {
     throw new Error(`Runtime assertion failed: expected ${identifier} to be ${desired}.`);
   }
-  return textResult({ ok: true, identifier, state: desired });
+  return textResult({ ok: true, identifier, state: desired, ...(readFrom ? { readFrom } : {}) });
 }
 
 export async function screenshotRuntimeTool(args: Record<string, unknown>): Promise<CallToolResult> {

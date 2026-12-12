@@ -139,9 +139,18 @@ function buildEdit(finding: InteractiveFinding, request: SemanticsFixRequest, so
     };
   }
 
+  if (finding.semantics.identifiedBy) {
+    const where = finding.semantics.identifiedBy === "definition" ? "inside its definition" : "at its call sites";
+    throw new Error(`${finding.widgetType} at ${finding.source.path}:${finding.source.line} is already identified ${where}. Change the identifier there instead of adding a second one here.`);
+  }
+
   const contract = finding.resolved?.contract;
   if ((contract?.identifier ?? contract?.prefix) && contract.status === "complete" && !finding.semantics.wrapper && finding.semantics.argumentInsert) {
     return buildContractEdit(finding, request, identifier);
+  }
+
+  if (finding.wrapBlockedReason && !finding.semantics.wrapper) {
+    throw new Error(`${finding.widgetType} at ${finding.source.path}:${finding.source.line} cannot be wrapped in Semantics: ${finding.wrapBlockedReason}`);
   }
 
   // Icon-only SDK buttons name themselves through `tooltip`; that is the label, so it is not repeated on the Semantics node.

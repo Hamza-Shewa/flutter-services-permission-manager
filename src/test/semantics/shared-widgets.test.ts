@@ -119,7 +119,7 @@ suite("Shared widget semantics", () => {
     assert.ok(prompt.includes("contract: complete (semanticsIdentifier, required)"));
     assert.ok(prompt.includes("L1 | SaveBar"));
     assert.ok(prompt.indexOf("L0 | PrimaryButton") < prompt.indexOf("L1 | SaveBar"));
-    assert.ok(prompt.includes("required String semanticsIdentifier - always required"));
+    assert.ok(prompt.includes("required String semanticsIdentifier - the automation tag, required whenever every instance of the widget is a control"));
     assert.ok(prompt.includes("required String semanticsLabel - required only when the widget shows no text of its own"));
     assert.ok(prompt.includes("Never wrap a call site of a shared widget in another Semantics"));
     assert.ok(prompt.includes("compile error"));
@@ -176,7 +176,7 @@ suite("Shared widget semantics", () => {
     assert.ok(prompt.includes("scope attachments by message ID + attachment ID"));
     assert.ok(prompt.includes("Suppress only placeholder automation tags at the owning leaf boundary"));
     assert.ok(prompt.includes("ask whether one stable action ID is intended"));
-    assert.ok(prompt.includes("fail to recognize identifier-to-prefix forwarding"));
+    assert.ok(prompt.includes("do not change correct code to force a counter to zero"));
     assert.ok(prompt.includes("onIncrease/onDecrease is the slider control itself"));
     assert.ok(prompt.includes("no device is attached, report this check unverified, not passed"));
     assert.ok(prompt.includes("reproduce suspected pre-existing failures"));
@@ -346,7 +346,7 @@ suite("Semantics Phase 3: composites and local controls", () => {
     assert.ok(prompt.includes("3b. Work through the remaining findings by their remediation field"));
     assert.ok(/builtin-label \d+/.test(prompt));
     assert.ok(prompt.includes("Needs a person (") && prompt.includes("ambiguous between"));
-    assert.ok(prompt.includes("Keep the parameters required everywhere"));
+    assert.ok(prompt.includes("Never pass an empty string, a placeholder or a default just to make a call site compile"));
     assert.ok(!prompt.includes("published package"), "no optional escape hatch");
     assert.ok(prompt.indexOf("Phase 2 - Pass the contract") < prompt.indexOf("3a. Reused widgets"));
   });

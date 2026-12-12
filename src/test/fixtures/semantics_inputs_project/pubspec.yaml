@@ -1,0 +1,4 @@
+name: inputs_app
+description: Fixture for pin fields, private widgets, tap-to-focus fields and typed slots.
+environment:
+  sdk: ">=3.0.0 <4.0.0"

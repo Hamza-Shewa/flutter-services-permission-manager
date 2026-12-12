@@ -1,0 +1,4 @@
+name: claims_app
+description: Fixture for things the scanner must not call a missing control, and for identifiers shared by several controls.
+environment:
+  sdk: ">=3.0.0 <4.0.0"

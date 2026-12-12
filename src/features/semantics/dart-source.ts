@@ -116,13 +116,16 @@ export function collectDartFiles(root: string, excludedGlobs: string[]): { files
 
 export function getWidgetType(callee: string): string | undefined {
   const segments = callee.split(".").filter(Boolean);
-  return segments.find((segment) => /^[A-Z]/.test(segment));
+  // Library-private widgets (`_SubmitButton`) are widgets too.
+  return segments.find((segment) => /^_*[A-Z]/.test(segment));
 }
 
 export function invocationFromArguments(node: SyntaxNode, source: string): Invocation | undefined {
   const prefixStart = Math.max(0, node.startIndex - 500);
   const prefix = source.slice(prefixStart, node.startIndex);
-  const match = /(?:const\s+|new\s+)?([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*(?:<[^<>\n]*>)?\s*$/.exec(prefix);
+  // A name may continue on the next line before a dot (`Foo\n  .named(`), never after one or after `const`:
+  // that would read the end of a comment above the call (`// kept for old.`) as the start of its name.
+  const match = /(?:const[ \t]+|new[ \t]+)?([A-Za-z_$][\w$]*(?:\s*\.[ \t]*[A-Za-z_$][\w$]*)*)\s*(?:<[^<>\n]*>)?\s*$/.exec(prefix);
   if (!match) {
     return undefined;
   }
