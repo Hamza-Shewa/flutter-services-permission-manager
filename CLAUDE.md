@@ -17,7 +17,8 @@ npm run pretest          # compile + lint (runs automatically before `test`)
 npm run test             # c8 vscode-test  (compiles+lints via pretest, then runs vscode-test)
 npm run test:mcp         # node mcp-server/smoke-test.mjs (in-memory MCP client vs mcp-server/test-fixture/)
 npm run coverage:report  # c8 report --reporter=html
-npm run package          # compile:mcp + vsce package -> .vsix
+npm run package:check    # vscode:prepublish + scripts/check-package-contents.js (what the .vsix would contain, without building it)
+npm run package          # package:check + vsce package -> .vsix
 npm run vscode:prepublish # compile + compile:mcp (what VS Code runs before packaging)
 ```
 
@@ -64,7 +65,7 @@ Standalone Node project that imports the **compiled** pure modules from `../out/
 ### Repo hygiene
 
 - `coverage/` (including `coverage/tmp/*.json`) is tracked in git, so any `npm test` run dirties the working tree — don't stage it unless intentionally updating reports.
-- `AGENTS.md`, `GEMINI.md` and `.github/copilot-instructions.md` are parallel AI-agent guides for this repo; keep them consistent when changing build/architecture facts. `*.vsix` files in the root are gitignored release artifacts.
+- `AGENTS.md`, `GEMINI.md` and `.github/copilot-instructions.md` are parallel AI-agent guides for this repo; keep them consistent when changing build/architecture facts. `*.vsix` files in the root are gitignored release artifacts. What ships is decided by `.vscodeignore` and guarded by `scripts/check-package-contents.js` (required runtime files, and what must never ship: tests, type declarations, sources, tool configs); a new runtime file outside `out/` goes in its `REQUIRED` list.
 
 ### Config catalogs (edit these, not code, for new permissions/services)
 

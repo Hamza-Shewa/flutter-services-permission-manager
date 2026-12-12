@@ -252,7 +252,8 @@
     "catalog:build": "node scripts/build-permission-catalog.js",
     "catalog:check": "node scripts/build-permission-catalog.js --check",
     "coverage:report": "c8 report --reporter=html",
-    "package": "npm run compile:mcp && vsce package",
+    "package:check": "npm run vscode:prepublish && node scripts/check-package-contents.js",
+    "package": "npm run package:check && vsce package",
     "publish": "vsce publish"
   },
   "devDependencies": {

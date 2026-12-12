@@ -21,6 +21,24 @@ eslint.config.mjs
 .github/**
 test/**
 **/*.test.js
+
+# Compiled tests, their helpers and the coverage tool's configuration.
+out/test/**
+.c8rc
+
+# Type declarations are never loaded at runtime. The root project emits them
+# only so `mcp-server` type-checks against `out/` when it is compiled, which
+# happens before packaging; dependencies ship theirs for their own consumers.
+**/*.d.ts
+**/*.d.mts
+**/*.d.cts
+
+# Development-only scripts: the catalog generator (its inputs,
+# `src/permission-sources/`, are not packaged either), the package check
+# itself and a one-off restructuring script.
+scripts/build-permission-catalog.js
+scripts/check-package-contents.js
+scripts/restructure-features.ps1
 CONTRIBUTING.md
 .editorconfig
 .prettierrc
