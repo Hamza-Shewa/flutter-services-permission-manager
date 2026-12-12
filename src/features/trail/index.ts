@@ -1,6 +1,6 @@
 export * from "./types.js";
 export { scanRouteGraph, buildRouteGraph } from "./route-graph.js";
-export { expandRoutePaths, findRoutePaths, resolveRoutes, summarizeGraph, toMermaid, type FindPathsOptions, type MermaidOptions } from "./route-paths.js";
+export { expandRoutePaths, findRoutePaths, mermaidDiagram, resolveRoutes, summarizeGraph, toMermaid, type FindPathsOptions, type MermaidDiagram, type MermaidOptions } from "./route-paths.js";
 export {
   TRAILS_FILE,
   annotateTrails,

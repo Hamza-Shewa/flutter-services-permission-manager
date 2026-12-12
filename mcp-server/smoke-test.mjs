@@ -311,31 +311,336 @@ const trailClient = new Client({ name: 'smoke-trail-client', version: '1.0.0' })
 await trailServer.server.connect(trailServerTransport);
 await trailClient.connect(trailClientTransport);
 
+/** `check` for a body that awaits tool calls: a failure inside it is counted, not lost as an unhandled rejection. */
+async function checkAsync(name, fn) {
+  try {
+    await fn();
+    console.log(`  \u2714 ${name}`);
+  } catch (err) {
+    failures++;
+    console.error(`  \u2718 ${name}\n      ${err.message}`);
+  }
+}
+const trailText = (result) => result.content[0].text;
+const trailJson = (result) => JSON.parse(trailText(result));
+const DEFAULT_TRAIL_BUDGET = 20000;
+
 const scanRoutesRes = await trailClient.callTool({ name: 'scan_routes', arguments: {} });
-const routesSummary = JSON.parse(scanRoutesRes.content[0].text);
-check('scan_routes lists routes, the entry screen and computed destinations', () => {
+const routesSummary = trailJson(scanRoutesRes);
+check('scan_routes by default returns totals, routers, the entry screen and a compact route list within its budget', () => {
   const ids = routesSummary.routes.map((route) => route.id);
   assert.ok(ids.includes('AppRoute.login') && ids.includes('AppRoute.receipt'));
   assert.deepStrictEqual(routesSummary.entry[0], 'AppRoute.splash');
-  assert.strictEqual(routesSummary.unresolvedNavigation.length, 1);
+  assert.strictEqual(routesSummary.totals.routes, ids.length);
+  assert.ok(Array.isArray(routesSummary.routers) && Array.isArray(routesSummary.diagnostics));
+  const login = routesSummary.routes.find((route) => route.id === 'AppRoute.login');
+  assert.deepStrictEqual(Object.keys(login).sort(), ['id', 'path', 'widget'], 'a route row is id, path and widget, without source objects');
+  assert.strictEqual(routesSummary.lists.unresolved, 1, 'the other lists are counted, not inlined');
   assert.strictEqual(routesSummary.edges, undefined, 'the summary does not carry every edge');
+  assert.strictEqual(routesSummary.unresolvedNavigation, undefined);
+  assert.deepStrictEqual(routesSummary.page, { list: 'routes', offset: 0, returned: ids.length, total: ids.length });
+  assert.strictEqual(routesSummary.truncated, undefined, 'nothing was cut, so nothing says so');
+  assert.ok(Buffer.byteLength(trailText(scanRoutesRes)) <= DEFAULT_TRAIL_BUDGET);
+});
+
+await checkAsync('scan_routes keeps the graph until a Dart file changes, and rescans on refresh', async () => {
+  assert.strictEqual(routesSummary.cache, 'scanned');
+  const again = trailJson(await trailClient.callTool({ name: 'scan_routes', arguments: {} }));
+  assert.strictEqual(again.cache, 'hit');
+  assert.strictEqual(again.generatedAt, routesSummary.generatedAt);
+  const forced = trailJson(await trailClient.callTool({ name: 'scan_routes', arguments: { refresh: true } }));
+  assert.strictEqual(forced.cache, 'scanned');
+  const page = join(trailTemp, 'lib', 'pages', 'splash_page.dart');
+  fs.appendFileSync(page, '\n// edited after the scan\n');
+  const afterEdit = trailJson(await trailClient.callTool({ name: 'scan_routes', arguments: {} }));
+  assert.strictEqual(afterEdit.cache, 'scanned', 'an edited file invalidates the cached graph');
+  assert.strictEqual(trailJson(await trailClient.callTool({ name: 'find_route_paths', arguments: { to: 'AppRoute.login' } })).cache, 'hit', 'the tools share one graph');
+});
+
+await checkAsync('scan_routes pages its lists and says how to get the rest when the answer is cut', async () => {
+  const first = trailJson(await trailClient.callTool({ name: 'scan_routes', arguments: { limit: 3 } }));
+  assert.strictEqual(first.routes.length, 3);
+  assert.deepStrictEqual(first.page, { list: 'routes', offset: 0, returned: 3, total: routesSummary.totals.routes, nextOffset: 3 });
+  assert.match(first.truncated, /offset: 3/);
+  const second = trailJson(await trailClient.callTool({ name: 'scan_routes', arguments: { limit: 3, offset: 3 } }));
+  assert.strictEqual(second.page.offset, 3);
+  assert.ok(second.routes.every((route) => !first.routes.some((seen) => seen.id === route.id)));
+
+  const tightRes = await trailClient.callTool({ name: 'scan_routes', arguments: { list: 'edges', detail: 'full', maxBytes: 2000 } });
+  const tight = trailJson(tightRes);
+  assert.ok(Buffer.byteLength(trailText(tightRes)) <= 2000, `${Buffer.byteLength(trailText(tightRes))} bytes`);
+  assert.ok(tight.edges.length >= 1 && tight.edges.length < tight.page.total);
+  assert.ok(tight.edges[0].source.path, 'detail: "full" returns whole edge objects');
+  assert.match(tight.truncated, new RegExp(`offset: ${tight.page.nextOffset}`));
+  assert.match(tight.truncated, /maxBytes/);
+
+  const inFolder = trailJson(await trailClient.callTool({ name: 'scan_routes', arguments: { folder: 'lib/pages/login' } }));
+  assert.deepStrictEqual(inFolder.routes.map((route) => route.id), ['AppRoute.login']);
+  assert.match(inFolder.routes[0].file, /^lib\/pages\/login\/login_page\.dart:\d+$/);
 });
 
 const loginRes = await trailClient.callTool({ name: 'scan_routes', arguments: { route: 'AppRoute.login' } });
-const loginEdges = JSON.parse(loginRes.content[0].text);
-check('scan_routes route filter returns incoming and outgoing edges with conditions', () => {
+const loginEdges = trailJson(loginRes);
+await checkAsync('scan_routes route filter returns incoming and outgoing edges with conditions, compact unless asked', async () => {
   const toFinance = loginEdges.outgoing.find((edge) => edge.to === 'AppRoute.financeMenu');
   assert.ok(toFinance.guards.includes('state.isActive'));
-  assert.ok(toFinance.source.path.endsWith('submit_listener.dart'));
+  assert.match(toFinance.at, /submit_listener\.dart:\d+$/);
+  assert.strictEqual(toFinance.source, undefined);
+  assert.deepStrictEqual(Object.keys(toFinance).sort(), ['at', 'attribution', 'certainty', 'from', 'guards', 'id', 'navigation', 'to', 'trigger']);
   assert.ok(loginEdges.incoming.length > 0);
+  assert.strictEqual(loginEdges.route.id, 'AppRoute.login');
+  const full = trailJson(await trailClient.callTool({ name: 'scan_routes', arguments: { route: '/login', detail: 'full' } }));
+  assert.strictEqual(full.matchedBy, 'path');
+  assert.ok(full.outgoing.find((edge) => edge.to === 'AppRoute.financeMenu').source.path.endsWith('submit_listener.dart'));
+});
+
+await checkAsync('scan_routes names the argument and the value when a route is unknown, and lists candidates when it is ambiguous', async () => {
+  const unknown = await trailClient.callTool({ name: 'scan_routes', arguments: { route: 'noSuchRouteAnywhere' } });
+  assert.strictEqual(unknown.isError, true);
+  assert.match(trailText(unknown), /scan_routes/);
+  assert.match(trailText(unknown), /`route`/);
+  assert.match(trailText(unknown), /noSuchRouteAnywhere/);
+  const ambiguous = trailJson(await trailClient.callTool({ name: 'scan_routes', arguments: { route: 'benef' } }));
+  assert.strictEqual(ambiguous.ambiguous.argument, 'route');
+  assert.deepStrictEqual(ambiguous.ambiguous.candidates.map((candidate) => candidate.id).sort(), ['AppRoute.beneficiaries', 'AppRoute.beneficiary']);
+  assert.ok(ambiguous.ambiguous.candidates.every((candidate) => candidate.widget && /\.dart:\d+$/.test(candidate.file)));
+  assert.strictEqual(ambiguous.outgoing, undefined, 'no route is picked for the caller');
+});
+
+await checkAsync('scan_routes says how each navigation style was read, and what a route is shown as or sits in', async () => {
+  const styles = routesSummary.navigationStyles;
+  assert.ok(Array.isArray(styles) && styles.some((item) => item.style === 'declared' && item.seen === item.resolved));
+  const sheet = routesSummary.routes.find((route) => route.id === 'overlay:OtpSheet');
+  assert.deepStrictEqual(sheet.shownAs, ['AppRoute.otp']);
+  assert.strictEqual(routesSummary.routes.find((route) => route.id === 'AppRoute.financeMenu').shell, 'shell:NavigationMenuPage');
+  assert.deepStrictEqual(routesSummary.routes.find((route) => route.id === 'shell:NavigationMenuPage').tabs, ['AppRoute.financeMenu', 'AppRoute.settings']);
+  const byLabel = trailJson(await trailClient.callTool({ name: 'find_route_paths', arguments: { to: 'AppRoute.otp', maxPaths: 1 } }));
+  assert.strictEqual(byLabel.to, 'overlay:OtpSheet', 'a route name that only labels a sheet finds the sheet');
+});
+
+await checkAsync('compact rows keep why an edge is uncertain, what it passes through, and why a call is unresolved', async () => {
+  const { scanRoutesAnswer, findRoutePathsAnswer } = await import('./out/trail.js');
+  const source = { path: 'lib/a.dart', line: 3, column: 1 };
+  const edge = (id, from, to, extra = {}) => ({ id, from, fromCandidates: [], to, navigation: 'push', callee: 'context.push', trigger: { kind: 'user' }, guards: [], attribution: 'class', source, ...extra });
+  const routes = [
+    { id: 'root', kind: 'screen', label: 'root', framework: 'go_router' },
+    { id: 'home', kind: 'screen', label: 'home', framework: 'go_router', shell: 'shell:Menu' },
+    { id: 'shell:Menu', kind: 'screen', label: 'Menu', framework: 'go_router', tabs: ['home'] },
+    { id: 'profile', kind: 'screen', label: 'profile', framework: 'go_router', widgetCandidates: ['lib/a/profile.dart', 'lib/b/profile.dart'] },
+  ];
+  const edges = [
+    edge('e1', 'root', 'home', { certainty: 'inferred', reason: 'the source screen is the one that builds the widget' }),
+    edge('e2', 'shell:Menu', 'profile', { certainty: 'ambiguous', reason: 'two declarations are named open', via: 'onConfirm' }),
+  ];
+  const graph = {
+    projectRoot: '/p', generatedAt: 'now', frameworks: ['go_router'], routers: [], routes, edges, entry: ['root'], navigationHelpers: [],
+    unresolvedNavigation: [{ callee: 'context.go', expression: 'item.path', source, reason: 'the destination is read from a field at runtime' }],
+    totals: { routes: 4, screens: 4, overlays: 0, edges: 2, edgesWithSource: 2, edgesWithoutSource: 0, unresolvedNavigation: 1, filesScanned: 1 },
+    diagnostics: [],
+  };
+  const json = (result) => JSON.parse(result.content[0].text);
+  const row = json(scanRoutesAnswer(graph, { list: 'edges' })).edges.find((item) => item.id === 'e2');
+  assert.strictEqual(row.reason, 'two declarations are named open');
+  assert.strictEqual(row.via, 'onConfirm');
+  assert.strictEqual(json(scanRoutesAnswer(graph, { list: 'edges' })).edges.find((item) => item.id === 'e1').reason, undefined, 'only an ambiguous edge carries its reason in a compact row');
+  assert.deepStrictEqual(json(scanRoutesAnswer(graph, {})).routes.find((item) => item.id === 'profile').widgetCandidates, ['lib/a/profile.dart', 'lib/b/profile.dart']);
+  assert.strictEqual(json(scanRoutesAnswer(graph, { list: 'unresolved' })).unresolved[0].reason, 'the destination is read from a field at runtime');
+  const hop = json(findRoutePathsAnswer(graph, { to: 'profile' })).paths[0].hops[1];
+  assert.deepStrictEqual([hop.from, hop.to, hop.through, hop.reason, hop.via], ['home', 'profile', 'shell:Menu', 'two declarations are named open', 'onConfirm']);
+});
+
+// Graphs shaped like the large real app the budgets were measured on: long guards and reasons, a shell with many
+// tabs, many calls without a source screen into one target, oversize single paths, and 20 routes behind one query.
+function budgetGraph() {
+  const long = (word, size) => `${word} `.repeat(Math.ceil(size / (word.length + 1))).slice(0, size);
+  const file = (index) => `lib/pages/financeScreens/financeTransactionsDwSelectedPage/deeply/nested/folder_${index}/page_${index}.dart`;
+  const routes = [];
+  const edges = [];
+  let counter = 0;
+  const route = (id, extra = {}) => { routes.push({ id, kind: 'screen', label: id, framework: 'go_router', widgetSource: { path: file(routes.length), line: 3, column: 1 }, ...extra }); };
+  const edge = (from, to, extra = {}) => {
+    counter++;
+    edges.push({ id: `e${counter}`, from, fromCandidates: [], to, navigation: 'push', callee: 'context.pushNamed', trigger: { kind: 'user', hint: long('onPressed', 40) }, guards: [long('state.isVerified && account.balance > amount', 160)], attribution: 'class', certainty: 'ambiguous', reason: long('two declarations of the same name', 200), via: 'onConfirm', source: { path: file(counter), line: counter, column: 1 }, ...extra });
+  };
+  route('root');
+  route('shell:Menu', { tabs: Array.from({ length: 12 }, (_, index) => `tab${index}`) });
+  for (let index = 0; index < 12; index++) {
+    route(`tab${index}`, { shell: 'shell:Menu', shownAs: [`AppRoute.tab${index}`, `AppRoute.alias${index}`], widgetCandidates: [file(100 + index), file(200 + index)] });
+  }
+  for (let index = 0; index < 20; index++) {
+    route(`/page${index}`, { path: `/page${index}` });
+  }
+  // A chain of 12 hops with three calls behind every hop: one path of full edges is several kilobytes.
+  for (let index = 0; index < 12; index++) {
+    route(`chain${index}`);
+    for (let copy = 0; copy < 3; copy++) {
+      edge(index === 0 ? 'root' : `chain${index - 1}`, `chain${index}`);
+    }
+  }
+  edge('root', 'tab0', { navigation: 'go' });
+  edge('shell:Menu', 'chain3', { navigation: 'go' });
+  // Unreachable target with many calls into it from unreachable screens and from screens nobody knows.
+  route('island');
+  route('target');
+  for (let index = 0; index < 14; index++) {
+    route(`feeder${index}`);
+    edge(`feeder${index}`, 'target');
+    edge(null, `feeder${index}`, { fromCandidates: Array.from({ length: 15 }, (_, candidate) => `tab${candidate % 12}`) });
+    edge(null, 'target', { fromCandidates: Array.from({ length: 15 }, (_, candidate) => `/page${candidate}`) });
+  }
+  return {
+    projectRoot: '/p', generatedAt: 'now', frameworks: ['go_router'], routers: [], routes, edges, entry: ['root'], navigationHelpers: [],
+    unresolvedNavigation: Array.from({ length: 30 }, (_, index) => ({ callee: 'context.go', expression: long('item.path', 300), source: { path: file(index), line: 1, column: 1 }, reason: long('read from a field', 200) })),
+    totals: { routes: routes.length, screens: routes.length, overlays: 0, edges: edges.length, edgesWithSource: edges.filter((item) => item.from !== null).length, edgesWithoutSource: edges.filter((item) => item.from === null).length, unresolvedNavigation: 30, filesScanned: 1 },
+    diagnostics: Array.from({ length: 30 }, (_, index) => ({ severity: 'warning', message: long('could not read this route table', 300), path: file(index), line: 1 })),
+  };
+}
+
+const BUDGETS = [2000, 2001, 2200, 2600, 3000, 4000, 5000, 8000, 20000];
+
+/** Every answer fits its budget, and one that is smaller than the unlimited answer says so in `truncated`. */
+function assertWithinBudget(what, answer, unlimited, maxBytes) {
+  const size = Buffer.byteLength(answer.content[0].text);
+  assert.ok(size <= maxBytes, `${what} at maxBytes ${maxBytes}: ${size} bytes`);
+  if (answer.isError) {
+    return;
+  }
+  const json = JSON.parse(answer.content[0].text);
+  if (Buffer.byteLength(unlimited.content[0].text) > maxBytes) {
+    assert.ok(typeof json.truncated === 'string' && json.truncated.length > 0, `${what} at maxBytes ${maxBytes} was cut without saying so`);
+  }
+  // What an agent passes back is never shortened, and a page never loses the one row it has.
+  const net = /Shortened to fit maxBytes \d+: (.*?)\. Raise/.exec(json.truncated ?? '')?.[1] ?? '';
+  assert.ok(!/(^|[ .\]])(id|from|to|at|route|routes|edgeId|file) \(text shortened\)|\(0 of 1 kept\)|routes \(/.test(net), `${what} at maxBytes ${maxBytes} cut a name or a page row: ${net}`);
+  if (json.page?.nextOffset !== undefined) {
+    assert.ok(json.page.nextOffset > json.page.offset, `${what}: the next page starts after this one`);
+    assert.ok(typeof json.truncated === 'string', `${what}: a page with more after it says so`);
+  }
+}
+
+await checkAsync('every scan_routes and find_route_paths answer stays within maxBytes and says what was cut, on large graph shapes', async () => {
+  const { scanRoutesAnswer, findRoutePathsAnswer, HARD_MAX_BYTES, MIN_MAX_BYTES } = await import('./out/trail.js');
+  assert.strictEqual(MIN_MAX_BYTES, BUDGETS[0], 'the sweep starts at the smallest budget the schema allows');
+  const { scanRouteGraph } = await import('../out/features/trail/index.js');
+  const graphs = [['budget graph', budgetGraph()], ['fixture', await scanRouteGraph(trailTemp, {})]];
+  for (const [name, graph] of graphs) {
+    const scanArgs = [{}, { detail: 'full' }];
+    for (const list of ['routes', 'edges', 'unattributed', 'unresolved', 'helpers', 'diagnostics']) {
+      scanArgs.push({ list }, { list, detail: 'full' }, { list, offset: 3 });
+    }
+    for (const item of graph.routes) {
+      scanArgs.push({ route: item.id }, { route: item.id, detail: 'full' });
+    }
+    scanArgs.push({ route: 'page' });
+    for (const args of scanArgs) {
+      const unlimited = scanRoutesAnswer(graph, { ...args, maxBytes: HARD_MAX_BYTES });
+      for (const maxBytes of BUDGETS) {
+        assertWithinBudget(`${name} scan_routes ${JSON.stringify(args)}`, scanRoutesAnswer(graph, { ...args, maxBytes }), unlimited, maxBytes);
+      }
+    }
+    const findArgs = [{ to: 'page' }, { from: 'page', to: 'root' }];
+    for (const item of graph.routes) {
+      findArgs.push({ to: item.id, maxPaths: 20 }, { to: item.id, maxPaths: 20, detail: 'full' });
+    }
+    for (const args of findArgs) {
+      const unlimited = findRoutePathsAnswer(graph, { ...args, maxBytes: HARD_MAX_BYTES });
+      for (const maxBytes of BUDGETS) {
+        assertWithinBudget(`${name} find_route_paths ${JSON.stringify(args)}`, findRoutePathsAnswer(graph, { ...args, maxBytes }), unlimited, maxBytes);
+      }
+    }
+  }
+  const ambiguous = JSON.parse(findRoutePathsAnswer(budgetGraph(), { to: 'page' }).content[0].text).ambiguous;
+  assert.strictEqual(ambiguous.total, 20, 'total counts every matching route');
+  assert.strictEqual(ambiguous.candidates.length, 8);
+});
+
+await checkAsync('list_trails pages the steps of one trail and the trail headers within maxBytes', async () => {
+  const { listTrailsTool, HARD_MAX_BYTES } = await import('./out/trail.js');
+  const { saveTrail } = await import('../out/features/trail/trail-store.js');
+  const project = fs.mkdtempSync(join(os.tmpdir(), 'fcm-trail-budget-'));
+  try {
+    fs.cpSync(trailSource, project, { recursive: true });
+    const graph = { routes: [], edges: [], entry: [] };
+    const steps = Array.from({ length: 80 }, (_, index) => ({ id: `s${index}`, title: 'T'.repeat(150), kind: 'screen', note: 'n'.repeat(590), condition: 'c'.repeat(290), branches: [{ label: 'L'.repeat(110), to: 's0' }] }));
+    saveTrail(project, { title: 'Big trail', goal: 'g'.repeat(490), summary: 's'.repeat(990), steps }, graph);
+    for (let index = 0; index < 60; index++) {
+      saveTrail(project, { title: `Trail number ${index} with a fairly long title to fill the header`, steps: [{ title: 'x', kind: 'screen' }] }, graph);
+    }
+    for (const args of [{}, { id: 'big-trail' }, { offset: 30 }, { id: 'big-trail', offset: 40 }, { id: 'no-such-trail' }]) {
+      const unlimited = await listTrailsTool(project, { ...args, maxBytes: HARD_MAX_BYTES });
+      for (const maxBytes of BUDGETS) {
+        assertWithinBudget(`list_trails ${JSON.stringify(args)}`, await listTrailsTool(project, { ...args, maxBytes }), unlimited, maxBytes);
+      }
+    }
+    const headers = JSON.parse((await listTrailsTool(project, { maxBytes: 2000 })).content[0].text);
+    assert.deepStrictEqual([headers.trails[0].id, headers.trails[0].steps], ['big-trail', 80], 'a trail that does not fit is listed by its header');
+    assert.match(headers.truncated, /id: "big-trail"/);
+    // Paging reaches everything: every step of the big trail and every trail id.
+    for (const [args, key] of [[{ id: 'big-trail' }, 'steps'], [{}, 'trails']]) {
+      const seen = [];
+      for (let offset = 0, guard = 0; offset !== undefined && guard < 200; guard++) {
+        const answer = JSON.parse((await listTrailsTool(project, { ...args, offset, maxBytes: 2000 })).content[0].text);
+        seen.push(...(key === 'steps' ? answer.trails[0].steps.map((step) => step.id) : answer.trails.map((trail) => trail.id)));
+        offset = answer.page.nextOffset;
+      }
+      assert.strictEqual(new Set(seen).size, key === 'steps' ? 80 : 61, `every ${key === 'steps' ? 'step' : 'trail'} is reached by paging`);
+    }
+  } finally {
+    fs.rmSync(project, { recursive: true, force: true });
+  }
 });
 
 const pathsRes = await trailClient.callTool({ name: 'find_route_paths', arguments: { to: 'ReceiptPage', maxPaths: 2 } });
-const paths = JSON.parse(pathsRes.content[0].text);
-check('find_route_paths returns the journey with the edges behind each hop', () => {
+const paths = trailJson(pathsRes);
+check('find_route_paths returns the journey with one compact line of evidence per hop', () => {
   assert.strictEqual(paths.paths[0].routes[0], 'AppRoute.splash');
   assert.strictEqual(paths.paths[0].routes.at(-1), 'AppRoute.receipt');
-  assert.ok(paths.paths[0].hops.every((hop) => hop.edges.length > 0 && hop.edges[0].source.path));
+  assert.strictEqual(paths.to, 'AppRoute.receipt');
+  assert.ok(paths.paths.length <= 2);
+  for (const hop of paths.paths[0].hops) {
+    assert.strictEqual(hop.edges, undefined, 'whole edges only on request');
+    assert.ok(hop.from && hop.to && hop.navigation && hop.trigger.kind && Array.isArray(hop.guards));
+    assert.ok(['extracted', 'inferred', 'ambiguous'].includes(hop.certainty), hop.certainty);
+    assert.match(hop.at, /\.dart:\d+$/);
+  }
+  assert.ok(paths.paths[0].certainty && paths.paths[0].weakestAttribution);
+  assert.ok(Buffer.byteLength(trailText(pathsRes)) <= DEFAULT_TRAIL_BUDGET);
+});
+
+await checkAsync('find_route_paths defaults to few paths, returns whole edges on request and cuts to its budget', async () => {
+  const byDefault = trailJson(await trailClient.callTool({ name: 'find_route_paths', arguments: { to: 'ReceiptPage' } }));
+  assert.ok(byDefault.paths.length >= 1 && byDefault.paths.length <= 3);
+  const full = trailJson(await trailClient.callTool({ name: 'find_route_paths', arguments: { to: 'ReceiptPage', maxPaths: 1, detail: 'full' } }));
+  assert.ok(full.paths[0].hops.every((hop) => hop.edges.length > 0 && hop.edges[0].source.path));
+  const tightRes = await trailClient.callTool({ name: 'find_route_paths', arguments: { to: 'ReceiptPage', maxPaths: 20, detail: 'full', maxBytes: 4000 } });
+  const tight = trailJson(tightRes);
+  assert.ok(tight.paths.length >= 1);
+  if (tight.truncated) {
+    assert.match(tight.truncated, /maxBytes/);
+    assert.ok(tight.pathsFound > tight.paths.length);
+  }
+});
+
+await checkAsync('find_route_paths names the argument for an unknown route and lists candidates for an ambiguous one', async () => {
+  const unknown = await trailClient.callTool({ name: 'find_route_paths', arguments: { to: 'noSuchRouteAnywhere' } });
+  assert.strictEqual(unknown.isError, true);
+  assert.match(trailText(unknown), /`to`/);
+  assert.match(trailText(unknown), /noSuchRouteAnywhere/);
+  const unknownStart = await trailClient.callTool({ name: 'find_route_paths', arguments: { from: 'noSuchStart', to: 'AppRoute.login' } });
+  assert.strictEqual(unknownStart.isError, true);
+  assert.match(trailText(unknownStart), /`from`/);
+  const ambiguous = trailJson(await trailClient.callTool({ name: 'find_route_paths', arguments: { to: 'benef' } }));
+  assert.strictEqual(ambiguous.ambiguous.argument, 'to');
+  assert.strictEqual(ambiguous.ambiguous.candidates.length, 2);
+  assert.strictEqual(ambiguous.paths, undefined);
+});
+
+await checkAsync('find_route_paths explains a missing path instead of returning an empty list', async () => {
+  const none = trailJson(await trailClient.callTool({ name: 'find_route_paths', arguments: { from: 'AppRoute.receipt', to: 'AppRoute.splash' } }));
+  assert.deepStrictEqual(none.paths, []);
+  assert.ok(none.noPath.summary.length > 0);
+  assert.strictEqual(none.noPath.starts[0].route, 'AppRoute.receipt');
+  assert.ok(Array.isArray(none.noPath.intoTarget) && Array.isArray(none.noPath.gaps));
 });
 
 const goodTrail = {
@@ -385,6 +690,88 @@ const listedTrails = JSON.parse(listTrailsRes.content[0].text);
 check('list_trails returns the saved journey with no issues', () => {
   assert.strictEqual(listedTrails.trails.length, 1);
   assert.deepStrictEqual(listedTrails.trails[0].issues, []);
+  assert.strictEqual(listedTrails.trails[0].steps.length, 6);
+  assert.strictEqual(listedTrails.invalidEntries, undefined);
+});
+
+await checkAsync('list_trails cuts to its budget, returns one trail by id and names an unknown id', async () => {
+  const tightRes = await trailClient.callTool({ name: 'list_trails', arguments: { maxBytes: 2000 } });
+  const tight = trailJson(tightRes);
+  assert.ok(Buffer.byteLength(trailText(tightRes)) <= 2000);
+  assert.strictEqual(tight.total, 1);
+  assert.deepStrictEqual(tight.trails.map((trail) => trail.id), ['pay-with-lypay']);
+  const tooSmall = await trailClient.callTool({ name: 'list_trails', arguments: { maxBytes: 1000 } });
+  assert.strictEqual(tooSmall.isError, true, 'a budget below the minimum is refused by the schema');
+  const one = trailJson(await trailClient.callTool({ name: 'list_trails', arguments: { id: 'pay-with-lypay' } }));
+  assert.strictEqual(one.trails[0].steps.length, 6);
+  const unknown = await trailClient.callTool({ name: 'list_trails', arguments: { id: 'no-such-trail' } });
+  assert.strictEqual(unknown.isError, true);
+  assert.match(trailText(unknown), /`id`/);
+  assert.match(trailText(unknown), /no-such-trail/);
+});
+
+await checkAsync('a trails file with an entry that is not a trail still lists, says which entry, and is not rewritten by save_trail', async () => {
+  const trailsPath = join(trailTemp, '.flutter-config-manager', 'trails.json');
+  const original = fs.readFileSync(trailsPath, 'utf8');
+  const broken = JSON.parse(original);
+  broken.trails.push(null, { id: 'half', title: 'Half a trail' });
+  const brokenText = JSON.stringify(broken, null, 2);
+  fs.writeFileSync(trailsPath, brokenText);
+  try {
+    const listed = await trailClient.callTool({ name: 'list_trails', arguments: {} });
+    assert.notStrictEqual(listed.isError, true);
+    const report = trailJson(listed);
+    assert.deepStrictEqual(report.trails.map((trail) => trail.id), ['pay-with-lypay']);
+    assert.deepStrictEqual(report.invalidEntries.map((entry) => entry.index), [1, 2]);
+    assert.match(report.warning, /trails\[1\]/);
+    const refused = await trailClient.callTool({ name: 'save_trail', arguments: { ...goodTrail, title: 'Another one' } });
+    assert.strictEqual(refused.isError, true);
+    assert.match(trailText(refused), /trails\[1\]/);
+    assert.match(trailText(refused), /\.flutter-config-manager\/trails\.json/);
+    assert.strictEqual(fs.readFileSync(trailsPath, 'utf8'), brokenText);
+  } finally {
+    fs.writeFileSync(trailsPath, original);
+  }
+});
+
+await checkAsync('save_trail refuses to write through a link that leaves the project', async () => {
+  const linkedProject = fs.mkdtempSync(join(os.tmpdir(), 'fcm-trail-link-'));
+  const outside = fs.mkdtempSync(join(os.tmpdir(), 'fcm-trail-outside-'));
+  try {
+    fs.cpSync(trailSource, linkedProject, { recursive: true });
+    fs.symlinkSync(outside, join(linkedProject, '.flutter-config-manager'));
+    const linkedServer = createServer(linkedProject);
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    const linkedClient = new Client({ name: 'smoke-trail-link-client', version: '1.0.0' });
+    await linkedServer.server.connect(serverSide);
+    await linkedClient.connect(clientSide);
+    const refused = await linkedClient.callTool({ name: 'save_trail', arguments: goodTrail });
+    assert.strictEqual(refused.isError, true);
+    assert.match(trailText(refused), /outside the project/);
+    assert.deepStrictEqual(fs.readdirSync(outside), []);
+    await linkedClient.close();
+  } finally {
+    fs.rmSync(linkedProject, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+await checkAsync('the Trail tools name the folder when the project has no lib/ to scan', async () => {
+  const emptyProject = fs.mkdtempSync(join(os.tmpdir(), 'fcm-trail-empty-'));
+  try {
+    fs.writeFileSync(join(emptyProject, 'pubspec.yaml'), 'name: empty\n');
+    const emptyServer = createServer(emptyProject);
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    const emptyClient = new Client({ name: 'smoke-trail-empty-client', version: '1.0.0' });
+    await emptyServer.server.connect(serverSide);
+    await emptyClient.connect(clientSide);
+    const result = await emptyClient.callTool({ name: 'scan_routes', arguments: {} });
+    assert.strictEqual(result.isError, true);
+    assert.ok(trailText(result).includes(join(fs.realpathSync(emptyProject), 'lib')) || trailText(result).includes(join(emptyProject, 'lib')), trailText(result));
+    await emptyClient.close();
+  } finally {
+    fs.rmSync(emptyProject, { recursive: true, force: true });
+  }
 });
 await trailClient.close();
 fs.rmSync(trailTemp, { recursive: true, force: true });
