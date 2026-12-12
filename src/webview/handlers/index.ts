@@ -425,6 +425,7 @@ export {
   handleFindTrailPaths,
   handleCopyTrailPrompt,
   handleCopyTrailMermaid,
+  handleViewTrailMermaid,
   handleDeleteTrail,
 } from './trail.js';
 export {

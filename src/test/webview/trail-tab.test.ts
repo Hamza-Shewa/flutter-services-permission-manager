@@ -14,6 +14,7 @@ interface TrailLogic {
   agentStatus(previous: unknown, message: unknown): { checked: boolean; clientReady: boolean; outdated: boolean; ready: boolean };
   mermaidCopiedText(message: unknown): { text: string; title: string };
   revealFailureText(pending: unknown, message: unknown, now: number, trailActive: boolean): string | undefined;
+  diagramTitle(subject: unknown): string;
 }
 
 function loadLogic(): TrailLogic {
@@ -31,6 +32,17 @@ function loadLogic(): TrailLogic {
 
 suite("Trail tab logic", () => {
   const logic = loadLogic();
+
+  test("a diagram is titled by what it draws: the whole app, a trail, or the paths between two screens", () => {
+    assert.strictEqual(logic.diagramTitle({ kind: "app" }), "All routes");
+    assert.strictEqual(logic.diagramTitle({ kind: "trail", title: "Checkout", id: "checkout" }), "Checkout");
+    assert.strictEqual(logic.diagramTitle({ kind: "trail", title: "  ", id: "checkout" }), "checkout");
+    assert.strictEqual(logic.diagramTitle({ kind: "paths", from: "Home", to: "Cart" }), "Paths from Home to Cart");
+    assert.strictEqual(logic.diagramTitle({ kind: "paths", to: "Cart" }), "Paths to Cart");
+    const long = logic.diagramTitle({ kind: "trail", title: "x".repeat(200) });
+    assert.strictEqual(long.length, 60, "a long title is cut to fit a tab");
+    assert.ok(long.endsWith("…"));
+  });
 
   test("a candidate of an ambiguous start fills the start, one of an ambiguous target fills the target", () => {
     assert.strictEqual(logic.candidateField({ errorKind: "ambiguous", errorArgument: "from" }), "from");

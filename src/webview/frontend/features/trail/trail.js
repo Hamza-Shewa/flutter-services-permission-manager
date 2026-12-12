@@ -1,7 +1,7 @@
 import { state } from "../../core/state.js";
 import { bus } from "../../core/bus.js";
 import * as api from "../../core/api.js";
-import { agentStatus, candidateField, mermaidCopiedText, relaxedText, revealFailureText } from "./trail-logic.js";
+import { agentStatus, candidateField, diagramTitle, mermaidCopiedText, relaxedText, revealFailureText } from "./trail-logic.js";
 import {
   connectMcpButton,
   copyTrailMermaidButton,
@@ -9,6 +9,7 @@ import {
   findTrailPathsButton,
   scanTrailButton,
   trailConnectButton,
+  viewTrailDiagramButton,
   trailContent,
   trailCount,
   trailEmpty,
@@ -107,8 +108,8 @@ function updateLock() {
       : agentOutdated ? "Update your AI agent connection" : "Connect an AI agent to use Trail";
   }
   if (trailLockText) { trailLockText.textContent = agentOutdated ? OUTDATED_TEXT : LOCK_TEXT; }
-  [scanTrailButton, copyTrailMermaidButton].forEach((button) => {
-    if (button) { button.disabled = locked || (button === copyTrailMermaidButton && !graph); }
+  [scanTrailButton, copyTrailMermaidButton, viewTrailDiagramButton].forEach((button) => {
+    if (button) { button.disabled = locked || (button !== scanTrailButton && !graph); }
   });
   if (!locked && isActive() && !graph) { api.scanTrail(); }
 }
@@ -230,6 +231,7 @@ bus.on("trailGraph", (message) => {
   renderGaps();
   renderTrails();
   if (copyTrailMermaidButton) { copyTrailMermaidButton.disabled = !agentReady; }
+  if (viewTrailDiagramButton) { viewTrailDiagramButton.disabled = !agentReady; }
 });
 
 bus.on("trailError", (message) => {
@@ -292,16 +294,18 @@ function renderTrail(trail) {
     body.appendChild(issues);
   }
   const actions = el("div", "trail-card-actions");
+  const trailRoutes = () => [...new Set(trail.steps.map((step) => step.route).filter(Boolean))];
+  const view = el("button", "btn-secondary", "View diagram");
+  view.type = "button";
+  view.title = "Draw this trail's screens in an editor tab";
+  view.addEventListener("click", () => api.viewTrailMermaid(trailRoutes(), diagramTitle({ kind: "trail", title: trail.title, id: trail.id })));
   const mermaid = el("button", "btn-secondary", "Copy Mermaid");
   mermaid.type = "button";
-  mermaid.addEventListener("click", () => {
-    const routes = [...new Set(trail.steps.map((step) => step.route).filter(Boolean))];
-    api.copyTrailMermaid(routes);
-  });
+  mermaid.addEventListener("click", () => api.copyTrailMermaid(trailRoutes()));
   const remove = el("button", "btn-secondary", "Delete");
   remove.type = "button";
   remove.addEventListener("click", () => api.deleteTrail(trail.id));
-  actions.append(mermaid, remove);
+  actions.append(view, mermaid, remove);
   body.appendChild(actions);
   card.appendChild(body);
   return card;
@@ -408,10 +412,21 @@ function renderPaths(result) {
     });
     trailPaths.appendChild(card);
   });
+  const pathRoutes = () => [...new Set(result.paths.flatMap((path) => path.routes))];
+  const pathActions = el("div", "trail-card-actions");
+  const view = el("button", "btn-secondary", "View diagram of these paths");
+  view.type = "button";
+  view.addEventListener("click", () => api.viewTrailMermaid(pathRoutes(), diagramTitle({
+    kind: "paths",
+    // Without a start the search begins at every entry route; only a single start is named.
+    from: Array.isArray(result.from) && result.from.length === 1 ? result.from[0].label : "",
+    to: result.to ? result.to.label : routeLabel(result.paths[0].routes[result.paths[0].routes.length - 1]),
+  })));
   const copy = el("button", "btn-secondary", "Copy Mermaid for these paths");
   copy.type = "button";
-  copy.addEventListener("click", () => api.copyTrailMermaid([...new Set(result.paths.flatMap((path) => path.routes))]));
-  trailPaths.appendChild(copy);
+  copy.addEventListener("click", () => api.copyTrailMermaid(pathRoutes()));
+  pathActions.append(view, copy);
+  trailPaths.appendChild(pathActions);
 }
 
 function runFind() {
@@ -429,6 +444,7 @@ trailToInput?.addEventListener("keydown", (event) => { if (event.key === "Enter"
 scanTrailButton?.addEventListener("click", () => api.scanTrail());
 // No route list: the whole app. A saved trail or a found path sends its own routes.
 copyTrailMermaidButton?.addEventListener("click", () => api.copyTrailMermaid());
+viewTrailDiagramButton?.addEventListener("click", () => api.viewTrailMermaid(undefined, diagramTitle({ kind: "app" })));
 copyTrailPromptButton?.addEventListener("click", () => {
   copyTrailPromptButton.disabled = true;
   copyTrailPromptButton.textContent = "Scanning…";

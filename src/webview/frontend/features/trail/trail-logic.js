@@ -60,3 +60,19 @@ export function revealFailureText(pending, message, now, trailActive) {
   if (!trailActive || !pending || now - pending.at > REVEAL_WINDOW_MS) { return undefined; }
   return `Could not open ${pending.path} in the editor: ${message && message.message ? message.message : "unknown error"}`;
 }
+
+const MAX_DIAGRAM_TITLE = 60;
+
+/** The name of a diagram, shown in its editor tab: the whole app, a saved trail, or the paths a search found. */
+export function diagramTitle(subject) {
+  const text = (value) => (typeof value === "string" ? value.trim() : "");
+  let title;
+  if (subject && subject.kind === "trail") {
+    title = text(subject.title) || text(subject.id) || "Trail";
+  } else if (subject && subject.kind === "paths") {
+    title = text(subject.from) ? `Paths from ${text(subject.from)} to ${text(subject.to)}` : `Paths to ${text(subject.to)}`;
+  } else {
+    title = "All routes";
+  }
+  return title.length > MAX_DIAGRAM_TITLE ? `${title.slice(0, MAX_DIAGRAM_TITLE - 1)}…` : title;
+}

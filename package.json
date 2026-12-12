@@ -241,7 +241,7 @@
   },
   "scripts": {
     "vscode:prepublish": "npm run compile && npm run compile:mcp",
-    "compile": "tsc -p ./",
+    "compile": "tsc -p ./ && node scripts/copy-webview-vendor.js",
     "watch": "tsc -watch -p ./",
     "compile:mcp": "cd mcp-server && npm run compile",
     "install:mcp": "cd mcp-server && npm install",
@@ -266,6 +266,7 @@
     "@vscode/vsce": "^3.7.1",
     "c8": "^12.0.0",
     "eslint": "^9.39.2",
+    "mermaid": "12.4.1",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.52.0"
   },

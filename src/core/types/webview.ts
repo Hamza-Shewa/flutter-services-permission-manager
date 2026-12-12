@@ -241,6 +241,7 @@ export type WebviewMessage =
   | { type: "findTrailPaths"; from?: string; to: string }
   | { type: "copyTrailPrompt"; goal?: string }
   | { type: "copyTrailMermaid"; routes?: string[] }
+  | { type: "viewTrailMermaid"; routes?: string[]; title?: string }
   | { type: "deleteTrail"; id: string }
   | { type: "checkMcpClients" }
   | { type: "installMcpClient"; client: McpClientId }

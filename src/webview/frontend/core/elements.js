@@ -213,6 +213,7 @@ export const semanticsPromptProject = document.getElementById("semanticsPromptPr
 // Trail elements
 export const scanTrailButton = document.getElementById("scanTrailButton");
 export const copyTrailMermaidButton = document.getElementById("copyTrailMermaidButton");
+export const viewTrailDiagramButton = document.getElementById("viewTrailDiagramButton");
 export const trailLock = document.getElementById("trailLock");
 export const trailLockTitle = document.getElementById("trailLockTitle");
 export const trailLockText = document.getElementById("trailLockText");
