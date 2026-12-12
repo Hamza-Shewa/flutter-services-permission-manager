@@ -74,13 +74,16 @@ suite("Trail route graph", () => {
     assert.ok(edgesBetween("AppRoute.beneficiaries", "AppRoute.beneficiary").length === 1, "the onTap closure is written in the page, not in BeneficiaryTile");
   });
 
-  test("models a bottom sheet named by a route constant as an overlay with its widget", () => {
-    const [toOtp] = edgesBetween("AppRoute.login", "AppRoute.otp");
-    assert.ok(toOtp);
-    assert.strictEqual(toOtp.navigation, "overlay");
-    const otp = graph.routes.find((route) => route.id === "AppRoute.otp");
+  test("models a bottom sheet as an overlay of the widget it shows, with the route constant as its label", () => {
+    // Both calls show OtpSheet; the route name one of them passes is what the sheet is shown under, not where it goes.
+    const toOtp = edgesBetween("AppRoute.login", "overlay:OtpSheet");
+    assert.strictEqual(toOtp.length, 2);
+    assert.ok(toOtp.every((edge) => edge.navigation === "overlay"));
+    const otp = graph.routes.find((route) => route.id === "overlay:OtpSheet");
     assert.strictEqual(otp?.kind, "overlay");
     assert.strictEqual(otp?.widget, "OtpSheet");
+    assert.deepStrictEqual(otp?.shownAs, ["AppRoute.otp"]);
+    assert.ok(!graph.routes.some((route) => route.id === "AppRoute.otp"), "no router declaration or navigation names AppRoute.otp");
   });
 
   test("keeps every label of a switch fall-through and never writes a double negation", () => {
@@ -98,7 +101,7 @@ suite("Trail route graph", () => {
   test("does not read an enum that merely appears in a navigation-like call as a route", () => {
     assert.ok(!graph.routes.some((route) => route.id.startsWith("AlertType.")), "AlertType.warning passed to a dialog helper is not a destination");
     assert.ok(!graph.edges.some((edge) => edge.to.startsWith("AlertType.")));
-    assert.ok(graph.routes.some((route) => route.id === "AppRoute.otp"), "the real route enum still resolves");
+    assert.deepStrictEqual(graph.routes.find((route) => route.id === "overlay:OtpSheet")?.shownAs, ["AppRoute.otp"], "the real route enum still resolves");
   });
 
   test("links the tabs of a StatefulShellRoute to each other", () => {

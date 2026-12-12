@@ -1,0 +1,3 @@
+name: orphan_in_library
+dependencies:
+  go_router: ^14.0.0

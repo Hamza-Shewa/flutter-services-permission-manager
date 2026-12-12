@@ -1,0 +1,4 @@
+name: navigator_key
+dependencies:
+  flutter:
+    sdk: flutter

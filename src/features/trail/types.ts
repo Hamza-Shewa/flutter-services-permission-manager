@@ -60,9 +60,23 @@ export interface TrailRoute {
   parent?: string;
   /** True when the router's initial location / `initialRoute` / `home` points at it. */
   initial?: boolean;
+  /**
+   * Files that each declare a class called `widget`, when the imports of the file that declares the route do not
+   * say which one is meant. `widgetSource` is then left out and no navigation is attributed to the route by its class.
+   */
+  widgetCandidates?: string[];
+  /**
+   * Route ids or names this dialog, sheet or page was shown under (`showSheet(OtpPage(), routeName: AppRoute.otp.toPath)`).
+   * Labels only: the destination of such a call is the widget it shows.
+   */
+  shownAs?: string[];
+  /** For a tab of a bottom navigation: id of the shell route (`shell:<Widget>`) that is on screen around it. */
+  shell?: string;
+  /** For a shell route: the first route of each of its branches, in branch order (`goBranch(n)` goes to `tabs[n]`). */
+  tabs?: string[];
 }
 
-export type NavigationKind = "push" | "go" | "replace" | "overlay" | "redirect" | "tab";
+export type NavigationKind = "push" | "go" | "replace" | "overlay" | "redirect" | "tab" | "pop";
 
 export type TriggerKind = "user" | "state" | "redirect" | "lifecycle" | "unknown";
 
@@ -97,7 +111,29 @@ export interface TrailEdge {
   owner?: string;
   attribution: Attribution;
   source: TrailSourceRef;
+  /**
+   * How sure the scan is of the edge as a whole; `attribution` covers only its source screen.
+   * Set on every edge the scan produces (optional so that hand-built graphs stay valid).
+   */
+  certainty?: EdgeCertainty;
+  /**
+   * Id of the dialog or sheet whose callback this navigation is written in (`showConfirmDialog(onConfirm: () => go(x))`):
+   * the user gets from `from` to `to` by opening that overlay and acting in it.
+   */
+  via?: string;
+  /** Why the edge is `inferred` or `ambiguous`, in one sentence. */
+  reason?: string;
 }
+
+/**
+ * - `extracted`: both ends are read directly from the source: the call sits in the screen's own class or library
+ *   and names its destination.
+ * - `inferred`: one end was worked out, and `reason` says how (the source through the widget tree or the folder,
+ *   the destination through a helper method).
+ * - `ambiguous`: the source could not decide (unknown source screen, a call bound to a helper only by its name).
+ *   Verify in the code before relying on it.
+ */
+export type EdgeCertainty = "extracted" | "inferred" | "ambiguous";
 
 /** A navigation call whose target could not be resolved to a known route. */
 export interface UnresolvedNavigation {
@@ -105,6 +141,8 @@ export interface UnresolvedNavigation {
   expression: string;
   source: TrailSourceRef;
   owner?: string;
+  /** What the scan did find out, for example the helper the call might be bound to. */
+  reason?: string;
 }
 
 export interface TrailGraphTotals {
@@ -133,6 +171,35 @@ export interface TrailGraph {
   unresolvedNavigation: UnresolvedNavigation[];
   totals: TrailGraphTotals;
   diagnostics: Array<{ path: string; severity: "warning" | "error"; message: string }>;
+  /**
+   * How this project navigates, and how much of each style the scan read. A router with `support: "full"` only
+   * says the package's own API is read; an app that mostly navigates through its own helpers, pushed pages or
+   * dialogs is judged by these numbers. Styles that were not seen are left out.
+   */
+  navigationStyles?: NavigationStyleUsage[];
+}
+
+export interface NavigationStyleUsage {
+  /**
+   * `declared`: routes declared with a router. `router`: the routing package's own calls (`context.go('/x')`).
+   * `helper`: calls of the project's helpers and extensions. `imperative`: a page widget pushed directly
+   * (`Navigator.push(MaterialPageRoute(...))`). `overlay`: dialogs and sheets. `tab`: `goBranch`.
+   * `redirect`: go_router `redirect:` callbacks (one per callback, however many locations it returns).
+   */
+  style: "declared" | "router" | "helper" | "imperative" | "overlay" | "tab" | "redirect";
+  /** Declarations or call sites found. */
+  seen: number;
+  /** Of those, how many became a route or at least one edge. */
+  resolved: number;
+  /** How many are listed in `unresolvedNavigation` (or counted past its limit) because the destination could not be read. */
+  unresolved: number;
+  /** Read but deliberately not drawn: a dialog that only shows a message, or one built in place from SDK widgets. */
+  notDrawn: number;
+  /**
+   * Of the `resolved` ones, how many are also listed in `unresolvedNavigation`: some of their possible destinations
+   * were drawn, another could not be read (`go(isNew ? '/a' : next)`). Left out when there are none.
+   */
+  partial?: number;
 }
 
 export interface TrailScannerOptions {

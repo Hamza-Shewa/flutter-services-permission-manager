@@ -1,0 +1,4 @@
+name: pop_predicates
+dependencies:
+  flutter:
+    sdk: flutter

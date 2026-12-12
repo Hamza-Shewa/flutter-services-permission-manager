@@ -1,0 +1,3 @@
+name: shell_tabs
+dependencies:
+  go_router: ^14.0.0
