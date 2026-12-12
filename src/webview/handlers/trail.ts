@@ -6,6 +6,7 @@ import { describeInvalidEntries, inspectTrails } from "../../features/trail/trai
 import type { TrailGraph } from "../../features/trail/index.js";
 import { toErrorMessage } from "../../core/shared/index.js";
 import type { WebviewRef } from "./index.js";
+import { showTrailDiagram } from "../trail-diagram.js";
 
 /**
  * The last scan per workspace, so path searches and trail checks answer without re-reading every Dart file.
@@ -89,6 +90,14 @@ export async function handleCopyTrailPrompt(ref: WebviewRef, goal: string | unde
   }
 }
 
+const NOTHING_TO_DRAW = "This trail has no step with a route, so there is nothing to draw.";
+
+/** The Mermaid diagram of the whole app when `routes` is absent, of the given routes otherwise. */
+async function diagramOf(ref: WebviewRef, routes: string[] | undefined) {
+  const graph = await currentGraph(ref);
+  return mermaidDiagram(graph, { routes: Array.isArray(routes) ? routes : undefined });
+}
+
 /**
  * Copies a Mermaid diagram: of the whole app when `routes` is absent, of the given routes otherwise. An empty list
  * (a trail none of whose steps names a route) is said to be empty, never taken for the whole app. The answer carries
@@ -97,13 +106,29 @@ export async function handleCopyTrailPrompt(ref: WebviewRef, goal: string | unde
 export async function handleCopyTrailMermaid(ref: WebviewRef, routes: string[] | undefined): Promise<void> {
   try {
     if (Array.isArray(routes) && routes.length === 0) {
-      ref.webview.postMessage({ type: "trailError", message: "This trail has no step with a route, so there is nothing to draw. Nothing was copied." });
+      ref.webview.postMessage({ type: "trailError", message: `${NOTHING_TO_DRAW} Nothing was copied.` });
       return;
     }
-    const graph = await currentGraph(ref);
-    const diagram = mermaidDiagram(graph, { routes: Array.isArray(routes) ? routes : undefined });
+    const diagram = await diagramOf(ref, routes);
     await vscode.env.clipboard.writeText(diagram.text);
     ref.webview.postMessage({ type: "trailCopied", what: "mermaid", drawnEdges: diagram.drawnEdges, omittedEdges: diagram.omittedEdges });
+  } catch (error) {
+    ref.webview.postMessage({ type: "trailError", message: toErrorMessage(error) });
+  }
+}
+
+/**
+ * Draws the same diagram Copy Mermaid would copy in the Trail diagram panel. `title` names what is drawn (the tab
+ * decides it). A trail without routes is said to be empty here too, never drawn as the whole app.
+ */
+export async function handleViewTrailMermaid(ref: WebviewRef, extensionUri: vscode.Uri, routes: string[] | undefined, title: string | undefined): Promise<void> {
+  try {
+    if (Array.isArray(routes) && routes.length === 0) {
+      ref.webview.postMessage({ type: "trailError", message: `${NOTHING_TO_DRAW} Nothing was drawn.` });
+      return;
+    }
+    const diagram = await diagramOf(ref, routes);
+    showTrailDiagram(extensionUri, { title: title?.trim() || "All routes", ...diagram });
   } catch (error) {
     ref.webview.postMessage({ type: "trailError", message: toErrorMessage(error) });
   }

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Trail: View diagram.** The whole app, each saved trail and the paths a search finds can be drawn as a flowchart in an editor tab, next to Copy Mermaid: zoom (buttons, `+`/`-`, Ctrl or Cmd with the wheel), fit to the window, drag to pan, a legend for the arrow kinds, and a count of screens and navigations (and of navigations left out of a large diagram). It follows the editor's colour theme and draws offline with a bundled copy of Mermaid 12.4.1, whose checksum is verified at build time; labels are drawn as plain text. One tab is reused for every diagram.
+
 ## [1.6.0] - 2026-12-12
 
 Covers every change since 1.2.0. Versions 1.2.2 to 1.5.0 were published without entries of their own, so their changes are listed here together with the new ones.

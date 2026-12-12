@@ -84,6 +84,7 @@ import {
   handleFindTrailPaths,
   handleCopyTrailPrompt,
   handleCopyTrailMermaid,
+  handleViewTrailMermaid,
   handleDeleteTrail,
   handleCheckMcpClients,
   handleInstallMcpClient,
@@ -328,6 +329,7 @@ function setupMessageHandler(
     .register("findTrailPaths", async (msg) => { if (msg.to) { await handleFindTrailPaths(ref, msg.from, msg.to); } })
     .register("copyTrailPrompt", async (msg) => await handleCopyTrailPrompt(ref, msg.goal))
     .register("copyTrailMermaid", async (msg) => await handleCopyTrailMermaid(ref, msg.routes))
+    .register("viewTrailMermaid", async (msg) => await handleViewTrailMermaid(ref, vscode.Uri.file(extensionRoot), msg.routes, msg.title))
     .register("deleteTrail", async (msg) => { if (msg.id) { await handleDeleteTrail(ref, msg.id); } })
     .register("checkMcpClients", async () => await handleCheckMcpClients(ref, extensionRoot))
     .register("installMcpClient", async (msg) => await handleInstallMcpClient(ref, extensionRoot, msg.client))
