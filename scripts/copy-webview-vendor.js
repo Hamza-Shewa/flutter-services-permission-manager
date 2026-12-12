@@ -33,7 +33,12 @@ function sha256(file) {
 function main() {
     const problems = [];
     for (const library of VENDORED) {
-        const installed = JSON.parse(fs.readFileSync(path.join(ROOT, 'node_modules', library.name, 'package.json'), 'utf8')).version;
+        const manifest = path.join(ROOT, 'node_modules', library.name, 'package.json');
+        if (!fs.existsSync(manifest)) {
+            problems.push(`${library.name} is not installed: run npm install`);
+            continue;
+        }
+        const installed = JSON.parse(fs.readFileSync(manifest, 'utf8')).version;
         if (installed !== library.version) {
             problems.push(`${library.name}: ${installed} is installed, ${library.version} is pinned`);
             continue;

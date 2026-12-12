@@ -86,6 +86,9 @@ async function render(keepZoom) {
   setToolsEnabled(false);
   setBusy("Drawing the diagram…");
   try {
+    if (!window.mermaid) {
+      throw new Error("the Mermaid bundle did not load (out/vendor/mermaid/mermaid.min.js). Run npm install, then npm run compile.");
+    }
     window.mermaid.initialize(mermaidConfig(themeKind([...document.body.classList]), themeColors()));
     const { svg } = await window.mermaid.render(id, content.text);
     canvas.innerHTML = svg;

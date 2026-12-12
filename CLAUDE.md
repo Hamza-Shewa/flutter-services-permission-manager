@@ -10,7 +10,7 @@ Flutter Config Manager is a VS Code extension that provides a unified webview UI
 
 ```bash
 npm run compile          # tsc -p ./ (src/ -> out/), then copies the checked Mermaid bundle to out/vendor/
-npm run watch            # tsc -watch -p ./
+npm run watch            # copies the checked Mermaid bundle to out/vendor/, then tsc -watch -p ./ (the F5 pre-launch task)
 npm run compile:mcp      # compiles mcp-server/ (cd mcp-server && npm run compile)
 npm run lint             # eslint src
 npm run pretest          # compile + lint (runs automatically before `test`)

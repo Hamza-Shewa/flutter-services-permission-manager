@@ -64,7 +64,12 @@ suite("Trail diagram panel", () => {
     assert.ok(extension, `extension ${EXTENSION_ID} is not installed in the test host`);
     api = await extension.activate();
     extensionUri = extension.extensionUri;
-    const diagram = require(path.join(extension.extensionPath, "out", "webview", "trail-diagram.js")) as DiagramModule;
+    // The copy the extension loaded. On Windows the drive letter of `extensionPath` can differ in case from the path
+    // the extension was loaded from (`e:\` and `E:\`), and `require` would then load a second copy whose reports go
+    // to a second diagnostics emitter that the extension API never hears.
+    const modulePath = path.join(extension.extensionPath, "out", "webview", "trail-diagram.js");
+    const loaded = Object.keys(require.cache).find((key) => process.platform === "win32" ? key.toLowerCase() === modulePath.toLowerCase() : key === modulePath);
+    const diagram = require(loaded ?? modulePath) as DiagramModule;
     ({ showTrailDiagram, trailDiagramPanel, onTrailDiagramMessage } = diagram);
     subscription = api.onDidReceiveWebviewMessage((message) => {
       if (message && typeof (message as Received).type === "string") {
