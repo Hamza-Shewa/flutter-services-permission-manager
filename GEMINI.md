@@ -22,7 +22,7 @@ This project is a VS Code extension designed to simplify the management of permi
 The project uses standard npm scripts for development:
 
 - **Build**: `npm run compile` - Compiles TypeScript to JavaScript.
-- **Watch**: `npm run watch` - Automatically recompiles on file changes.
+- **Watch**: `npm run watch` - Copies the Mermaid bundle to `out/vendor/`, then recompiles on file changes (the F5 pre-launch task).
 - **Lint**: `npm run lint` - Runs ESLint to check code quality.
 - **Test**: `npm test` - Executes the test suite using `vscode-test`.
 - **Package**: `vsce package` - Packages the extension for distribution.

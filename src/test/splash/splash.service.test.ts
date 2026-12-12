@@ -108,6 +108,56 @@ function scaffoldIOSSplash(runnerDir: string): void {
   fs.writeFileSync(path.join(runnerDir, "Info.plist"), "<plist></plist>");
 }
 
+/** A hand-made Android splash as a real app has it: a shape background, its own image, and a v26 copy. */
+const CUSTOM_LAUNCH_BACKGROUND = `<?xml version="1.0" encoding="utf-8"?>
+<!-- Modify this file to customize your launch splash screen -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="#227F55" />
+        </shape>
+    </item>
+    <item>
+        <bitmap android:gravity="center" android:src="@drawable/ic_launcher_playstore" />
+    </item>
+</layer-list>
+`;
+
+/** A storyboard edited in Xcode: its image view shows the \`splashIcon\` set and the color is Display P3. */
+const CUSTOM_LAUNCH_SCREEN_STORYBOARD = DEFAULT_LAUNCH_SCREEN_STORYBOARD
+  .replace('image="LaunchImage"', 'image="splashIcon"')
+  .replace('<image name="LaunchImage" width="168" height="185"/>', '<image name="splashIcon" width="341.33334350585938" height="341.33334350585938"/>')
+  .replace('red="1" green="1" blue="1" alpha="1" colorSpace="custom" customColorSpace="sRGB"', 'red="0.2513" green="0.4944" blue="0.3493" alpha="1" colorSpace="custom" customColorSpace="displayP3"');
+
+const CUSTOM_IMAGE_SET_CONTENTS = JSON.stringify({
+  images: [
+    { filename: "logo-1024.png", idiom: "universal", scale: "1x" },
+    { filename: "logo-1024 1.png", idiom: "universal", scale: "2x" },
+    { filename: "logo-1024 2.png", idiom: "universal", scale: "3x" },
+  ],
+  info: { author: "xcode", version: 1 },
+}, null, 2);
+
+async function scaffoldCustomSplash(appDir: string, runnerDir: string): Promise<void> {
+  const resDir = path.join(appDir, "src", "main", "res");
+  for (const folder of ["drawable", "drawable-v21", "drawable-v26"]) {
+    fs.mkdirSync(path.join(resDir, folder), { recursive: true });
+    fs.writeFileSync(path.join(resDir, folder, "launch_background.xml"), CUSTOM_LAUNCH_BACKGROUND);
+  }
+  await new Jimp({ width: 512, height: 512, color: 0x227f55ff }).write(path.join(resDir, "drawable", "ic_launcher_playstore.png") as `${string}.png`);
+  fs.writeFileSync(path.join(appDir, "src", "main", "AndroidManifest.xml"), "<manifest><application></application></manifest>");
+
+  fs.mkdirSync(path.join(runnerDir, "Base.lproj"), { recursive: true });
+  fs.writeFileSync(path.join(runnerDir, "Base.lproj", "LaunchScreen.storyboard"), CUSTOM_LAUNCH_SCREEN_STORYBOARD);
+  fs.writeFileSync(path.join(runnerDir, "Info.plist"), "<plist></plist>");
+  const imageSetDir = path.join(runnerDir, "Assets.xcassets", "splashIcon.imageset");
+  fs.mkdirSync(imageSetDir, { recursive: true });
+  fs.writeFileSync(path.join(imageSetDir, "Contents.json"), CUSTOM_IMAGE_SET_CONTENTS);
+  for (const [name, size] of [["logo-1024.png", 100], ["logo-1024 1.png", 200], ["logo-1024 2.png", 300]] as const) {
+    await new Jimp({ width: size, height: size, color: 0xffffffff }).write(path.join(imageSetDir, name) as `${string}.png`);
+  }
+}
+
 suite("Splash screen generation", () => {
   test("detectSplashSourceKind and clampSplashScalePercent match the icons feature's bounds", () => {
     assert.strictEqual(detectSplashSourceKind("logo.png"), "png");
@@ -326,6 +376,86 @@ suite("Splash screen generation", () => {
     assert.strictEqual(withFile.android?.width, 1152);
     const decoded = await Jimp.fromBuffer(Buffer.from(withFile.android!.dataUrl.slice("data:image/png;base64,".length), "base64"));
     assert.strictEqual(decoded.getPixelColor(1, 1) >>> 0, 0x654321ff);
+  });
+
+  test("getCurrentSplashPreviews finds a splash that uses its own image names (launch_background.xml bitmap, storyboard image set)", async () => {
+    const workDir = mkTempDir("fcm-splash-custom-current-");
+    const appDir = path.join(workDir, "android", "app");
+    const runnerDir = path.join(workDir, "ios", "Runner");
+    await scaffoldCustomSplash(appDir, runnerDir);
+
+    const previews = await getCurrentSplashPreviews({
+      androidManifestUri: vscode.Uri.file(path.join(appDir, "src", "main", "AndroidManifest.xml")),
+      iosPlistUri: vscode.Uri.file(path.join(runnerDir, "Info.plist")),
+    });
+
+    assert.ok(previews.android, "the Android splash image named by launch_background.xml is found");
+    assert.strictEqual(previews.android?.width, 512);
+    const android = await Jimp.fromBuffer(Buffer.from(previews.android!.dataUrl.slice("data:image/png;base64,".length), "base64"));
+    assert.strictEqual(android.getPixelColor(1, 1) >>> 0, 0x227f55ff);
+    assert.ok(previews.ios, "the iOS splash image named by the storyboard's image view is found");
+    assert.strictEqual(previews.ios?.width, 300, "the largest file the image set lists");
+  });
+
+  test("getCurrentSplashPreviews ignores a bitmap that is only inside an XML comment", async () => {
+    const workDir = mkTempDir("fcm-splash-commented-");
+    const appDir = path.join(workDir, "android", "app");
+    scaffoldAndroidSplash(appDir);
+    const mipmap = path.join(appDir, "src", "main", "res", "mipmap-xxhdpi");
+    fs.mkdirSync(mipmap, { recursive: true });
+    await new Jimp({ width: 144, height: 144, color: 0x000000ff }).write(path.join(mipmap, "launch_image.png") as `${string}.png`);
+
+    const previews = await getCurrentSplashPreviews({ androidManifestUri: vscode.Uri.file(path.join(appDir, "src", "main", "AndroidManifest.xml")) });
+    assert.strictEqual(previews.android, undefined, "the template's commented-out @mipmap/launch_image is not a splash");
+  });
+
+  test("generateSplash replaces a custom Android splash in every launch_background.xml, v26 included, without stacking a second logo", async () => {
+    const workDir = mkTempDir("fcm-splash-custom-android-");
+    const sourcePath = path.join(workDir, "source.png");
+    await writeSourcePng(sourcePath);
+    const appDir = path.join(workDir, "android", "app");
+    await scaffoldCustomSplash(appDir, path.join(workDir, "ios", "Runner"));
+
+    const result = await generateSplash({
+      sourcePath,
+      platforms: "android",
+      androidManifestUri: vscode.Uri.file(path.join(appDir, "src", "main", "AndroidManifest.xml")),
+      backgroundColor: "#112233",
+    });
+    assert.strictEqual(result.success, true, result.message);
+
+    const resDir = path.join(appDir, "src", "main", "res");
+    for (const folder of ["drawable", "drawable-v21", "drawable-v26"]) {
+      const xml = fs.readFileSync(path.join(resDir, folder, "launch_background.xml"), "utf8");
+      assert.match(xml, /<solid android:color="#112233"\s*\/>/, `${folder}: background color`);
+      assert.strictEqual((xml.match(/<bitmap/g) ?? []).length, 1, `${folder}: one logo, not two`);
+      assert.match(xml, /android:src="@drawable\/launch_image"/, `${folder}: the new logo`);
+      assert.doesNotMatch(xml, /ic_launcher_playstore/, `${folder}: the old logo is replaced`);
+    }
+    assert.ok(fs.existsSync(path.join(resDir, "drawable", "ic_launcher_playstore.png")), "the old image file is left in place");
+  });
+
+  test("generateSplash writes a custom iOS splash into the image set the storyboard shows, keeping its file names", async () => {
+    const workDir = mkTempDir("fcm-splash-custom-ios-");
+    const sourcePath = path.join(workDir, "source.png");
+    await writeSourcePng(sourcePath);
+    const runnerDir = path.join(workDir, "ios", "Runner");
+    await scaffoldCustomSplash(path.join(workDir, "android", "app"), runnerDir);
+    const imageSetDir = path.join(runnerDir, "Assets.xcassets", "splashIcon.imageset");
+    const contentsBefore = fs.readFileSync(path.join(imageSetDir, "Contents.json"), "utf8");
+
+    const result = await generateSplash({ sourcePath, platforms: "ios", iosPlistUri: vscode.Uri.file(path.join(runnerDir, "Info.plist")), backgroundColor: "#FF0000", logoSize: 100 });
+    assert.strictEqual(result.success, true, result.message);
+
+    assert.strictEqual((await Jimp.fromBuffer(fs.readFileSync(path.join(imageSetDir, "logo-1024.png")))).width, 100);
+    assert.strictEqual((await Jimp.fromBuffer(fs.readFileSync(path.join(imageSetDir, "logo-1024 1.png")))).width, 200);
+    assert.strictEqual((await Jimp.fromBuffer(fs.readFileSync(path.join(imageSetDir, "logo-1024 2.png")))).width, 300);
+    assert.strictEqual(fs.readFileSync(path.join(imageSetDir, "Contents.json"), "utf8"), contentsBefore, "Contents.json already names every slot");
+    assert.ok(!fs.existsSync(path.join(runnerDir, "Assets.xcassets", "LaunchImage.imageset")), "no LaunchImage set is invented");
+
+    const storyboard = fs.readFileSync(path.join(runnerDir, "Base.lproj", "LaunchScreen.storyboard"), "utf8");
+    assert.match(storyboard, /<image name="splashIcon" width="100" height="100"\/>/);
+    assert.match(storyboard, /<color key="backgroundColor" red="1" green="0" blue="0" alpha="1" colorSpace="custom" customColorSpace="sRGB"\/>/);
   });
 
   test("generateSplash reports a clear error for an unsupported file type", async () => {

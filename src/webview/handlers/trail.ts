@@ -6,7 +6,7 @@ import { describeInvalidEntries, inspectTrails } from "../../features/trail/trai
 import type { TrailGraph } from "../../features/trail/index.js";
 import { toErrorMessage } from "../../core/shared/index.js";
 import type { WebviewRef } from "./index.js";
-import { showTrailDiagram } from "../trail-diagram.js";
+import { missingDiagramBundle, showTrailDiagram } from "../trail-diagram.js";
 
 /**
  * The last scan per workspace, so path searches and trail checks answer without re-reading every Dart file.
@@ -125,6 +125,11 @@ export async function handleViewTrailMermaid(ref: WebviewRef, extensionUri: vsco
   try {
     if (Array.isArray(routes) && routes.length === 0) {
       ref.webview.postMessage({ type: "trailError", message: `${NOTHING_TO_DRAW} Nothing was drawn.` });
+      return;
+    }
+    const missing = missingDiagramBundle(extensionUri);
+    if (missing) {
+      ref.webview.postMessage({ type: "trailError", message: missing });
       return;
     }
     const diagram = await diagramOf(ref, routes);

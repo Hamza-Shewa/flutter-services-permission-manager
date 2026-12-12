@@ -4,8 +4,23 @@
  * from the network: the page's content security policy allows only the extension's own files.
  */
 
+import * as fs from "fs";
 import * as vscode from "vscode";
 import { webviewDiagnostics } from "./diagnostics.js";
+
+const MERMAID_BUNDLE = ["out", "vendor", "mermaid", "mermaid.min.js"] as const;
+
+/**
+ * Why the diagram cannot be drawn from this extension folder, or undefined when it can. The bundle is copied by
+ * `npm run compile`, not by `tsc` alone, so a checkout built only with `npm run watch` or without `npm install`
+ * has none; the page would then open empty.
+ */
+export function missingDiagramBundle(extensionUri: vscode.Uri): string | undefined {
+  if (fs.existsSync(vscode.Uri.joinPath(extensionUri, ...MERMAID_BUNDLE).fsPath)) {
+    return undefined;
+  }
+  return `The diagram cannot be drawn: ${MERMAID_BUNDLE.join("/")} is missing from the extension. Run npm install, then npm run compile, and reload the window.`;
+}
 
 export interface TrailDiagramContent {
   /** What the diagram draws: "All routes", a trail's title, "Paths to Cart". */
@@ -121,7 +136,7 @@ function pageHtml(webview: vscode.Webview, extensionUri: vscode.Uri): string {
     <div id="message">Drawing the diagram…</div>
     <div id="canvas"></div>
   </main>
-  <script src="${attribute(asset("out", "vendor", "mermaid", "mermaid.min.js"))}"></script>
+  <script src="${attribute(asset(...MERMAID_BUNDLE))}"></script>
   <script type="module" src="${attribute(asset("src", "webview", "frontend", "trail-diagram", "diagram.js"))}"></script>
 </body>
 </html>`;

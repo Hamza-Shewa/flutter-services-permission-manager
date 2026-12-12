@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Splash: a splash screen made by hand or in Xcode is now detected and can be replaced. Android reads the image `launch_background.xml` shows (any `@drawable`/`@mipmap` name, on a color or solid-shape background) and rewrites every `launch_background.xml` variant, `drawable-v26` included, replacing the old logo instead of adding a second. iOS uses the image set the launch storyboard shows (not only `LaunchImage`), writes into the file names its `Contents.json` lists, and stores the background color as sRGB.
+- Trail: View diagram says how to build the Mermaid bundle when `out/vendor/mermaid` is missing, instead of opening an empty panel, and `npm run watch` (the F5 pre-launch task) now copies the bundle too.
+
 ## [1.6.0] - 2026-12-12
 
 Covers every change since 1.2.0. Versions 1.2.2 to 1.5.0 were published without entries of their own, so their changes are listed here together with the new ones.

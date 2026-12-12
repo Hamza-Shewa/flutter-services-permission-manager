@@ -1,5 +1,7 @@
 import * as assert from "assert";
 import * as vscode from "vscode";
+import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
 import { handleCopyTrailMermaid, handleViewTrailMermaid } from "../../webview/handlers/trail.js";
 import { trailDiagramPanel } from "../../webview/trail-diagram.js";
@@ -35,6 +37,21 @@ suite("Trail handlers", () => {
     assert.deepStrictEqual(messages.map((message) => message.type), ["trailError"]);
     assert.ok(/no step with a route/i.test(messages[0].message ?? ""), messages[0].message);
     assert.ok(/Nothing was drawn/.test(messages[0].message ?? ""), messages[0].message);
+    assert.strictEqual(trailDiagramPanel(), undefined, "no diagram panel was opened");
+  });
+
+  test("View diagram without the built Mermaid bundle says how to build it and opens nothing", async () => {
+    trailDiagramPanel()?.dispose();
+    const { ref, messages } = collect();
+    const unbuilt = fs.mkdtempSync(path.join(os.tmpdir(), "fcm-unbuilt-"));
+    try {
+      await handleViewTrailMermaid(ref, vscode.Uri.file(unbuilt), undefined, "All routes");
+    } finally {
+      fs.rmSync(unbuilt, { recursive: true, force: true });
+    }
+    assert.deepStrictEqual(messages.map((message) => message.type), ["trailError"]);
+    assert.ok(/out[\\/]vendor[\\/]mermaid[\\/]mermaid\.min\.js/.test(messages[0].message ?? ""), messages[0].message);
+    assert.ok(/npm install/.test(messages[0].message ?? "") && /npm run compile/.test(messages[0].message ?? ""), messages[0].message);
     assert.strictEqual(trailDiagramPanel(), undefined, "no diagram panel was opened");
   });
 });
