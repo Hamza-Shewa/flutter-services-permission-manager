@@ -9,10 +9,13 @@ interface KnownRouter {
 }
 
 /**
- * `full` means the scan has been checked against real apps; `partial` means it reads the package's route
- * declarations and navigation calls from its documented API but has only been tested on small examples;
- * `none` means the package is recognised but its routes are not read.
+ * `full` means the package's own API (its declarations and navigation calls) is read and that was checked against
+ * real apps; `partial` means it is read from the documented API but only tested on small examples; `none` means
+ * the package is recognised but its routes are not read. None of these says how much of a given app is read: an
+ * app navigates through its own helpers, pushed pages and dialogs too, and `TrailGraph.navigationStyles` counts
+ * those per project.
  */
+const SUPPORT_SCOPE = " This rates the package's own API only; see navigationStyles for how much of this project's navigation was read.";
 const KNOWN_ROUTERS: Readonly<Record<string, KnownRouter>> = {
   go_router: { support: "full", framework: "go_router", note: "GoRoute (nested, shell/tabs, redirects) and typed routes from go_router_builder." },
   fluro: { support: "full", framework: "fluro", note: "router.define with Handler variables, and navigateTo." },
@@ -33,6 +36,15 @@ export function frameworkOf(packageName: string): TrailFramework | undefined {
   return KNOWN_ROUTERS[packageName]?.framework;
 }
 
+/** The project's package name from pubspec.yaml: `package:<name>/x.dart` is the project's own `lib/x.dart`. */
+export function readPackageName(root: string): string | undefined {
+  try {
+    return /^name:\s*['"]?([A-Za-z_][\w]*)/m.exec(fs.readFileSync(path.join(root, "pubspec.yaml"), "utf8"))?.[1];
+  } catch {
+    return undefined;
+  }
+}
+
 export function detectRouters(root: string): DetectedRouter[] {
   let pubspec = "";
   try {
@@ -43,7 +55,7 @@ export function detectRouters(root: string): DetectedRouter[] {
   const detected: DetectedRouter[] = [];
   for (const [name, router] of Object.entries(KNOWN_ROUTERS)) {
     if (new RegExp(`^\\s{1,4}${name}\\s*:`, "m").test(pubspec)) {
-      detected.push({ package: name, support: router.support, note: router.note });
+      detected.push({ package: name, support: router.support, note: router.support === "none" ? router.note : router.note + SUPPORT_SCOPE });
     }
   }
   return detected;

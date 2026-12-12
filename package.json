@@ -230,11 +230,11 @@
           "scope": "window",
           "description": "Optional full path to the Claude Code CLI executable used by the user-level MCP installer. Leave empty to search PATH and common platform locations."
         },
-        "flutter-config-manager.mcp.geminiExecutable": {
+        "flutter-config-manager.mcp.antigravityExecutable": {
           "type": "string",
           "default": "",
           "scope": "window",
-          "description": "Optional full path to the Gemini CLI executable used by the user-level MCP installer. Leave empty to search PATH and common platform locations."
+          "description": "Optional full path to the Antigravity CLI executable (agy), used to detect Antigravity for the user-level MCP installer. Leave empty to search PATH, ~/.local/bin, %LOCALAPPDATA%\\agy\\bin and Antigravity's ~/.gemini/config folder."
         }
       }
     }

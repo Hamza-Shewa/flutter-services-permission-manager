@@ -1,0 +1,3 @@
+name: pushed_page_order
+dependencies:
+  go_router: ^14.0.0

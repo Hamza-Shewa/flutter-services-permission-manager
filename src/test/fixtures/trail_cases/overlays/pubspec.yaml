@@ -1,0 +1,3 @@
+name: overlays
+dependencies:
+  go_router: ^14.0.0

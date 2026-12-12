@@ -1,6 +1,7 @@
 import { state } from "../../core/state.js";
 import { bus } from "../../core/bus.js";
 import * as api from "../../core/api.js";
+import { agentStatus, candidateField, mermaidCopiedText, relaxedText, revealFailureText } from "./trail-logic.js";
 import {
   connectMcpButton,
   copyTrailMermaidButton,
@@ -31,12 +32,16 @@ import {
 } from "../../core/elements.js";
 
 const LOCK_TEXT = trailLockText ? trailLockText.textContent : "";
+const MERMAID_TITLE = copyTrailMermaidButton ? copyTrailMermaidButton.title : "";
 const OUTDATED_TEXT = "Your MCP connection is out of date, so it may not offer the Trail tools. Update it, then come back.";
 const openTrails = new Set();
 
 let agentChecked = false;
 let agentReady = false;
 let agentOutdated = false;
+let agent = { checked: false, clientReady: false, outdated: false, ready: false };
+/** The last "Open in the editor" click of this tab, so a failure reported for it is shown here. */
+let pendingReveal = null;
 let graph = null;
 let trails = [];
 let routeIndex = new Map();
@@ -56,7 +61,10 @@ function sourceButton(path, line) {
   const button = el("button", "semantics-source", line ? `${path}:${line}` : path);
   button.type = "button";
   button.title = "Open in the editor";
-  button.addEventListener("click", () => api.revealSourceReference(path, line || 1, 1));
+  button.addEventListener("click", () => {
+    pendingReveal = { path, at: Date.now() };
+    api.revealSourceReference(path, line || 1, 1);
+  });
   return button;
 }
 
@@ -107,11 +115,22 @@ function updateLock() {
 
 bus.on("mcpClientsStatus", (message) => {
   if (message.loading) { return; }
-  const clients = message.clients || [];
-  agentChecked = true;
-  agentOutdated = clients.some((client) => client.state === "outdated") && !clients.some((client) => client.state === "installed");
-  agentReady = clients.some((client) => client.state === "installed") || !!(message.builtInAgent && message.builtInAgent.available);
+  // An error answer does not downgrade what is known about the connected clients.
+  agent = agentStatus(agent, message);
+  agentChecked = agent.checked;
+  agentOutdated = agent.outdated;
+  agentReady = agent.ready;
   updateLock();
+});
+
+// A failed "Open in the editor" is reported as `interactivesError`, which only the Semantics tab shows.
+bus.on("interactivesError", (message) => {
+  const text = revealFailureText(pendingReveal, message, Date.now(), isActive());
+  pendingReveal = null;
+  if (text && trailError) {
+    trailError.textContent = text;
+    trailError.style.display = "block";
+  }
 });
 
 trailConnectButton?.addEventListener("click", () => connectMcpButton?.click());
@@ -340,7 +359,8 @@ function renderPaths(result) {
       const chip = el("button", "semantics-source", route.id);
       chip.type = "button";
       chip.addEventListener("click", () => {
-        if (trailToInput) { trailToInput.value = route.id; }
+        const input = candidateField(result) === "from" ? trailFromInput : trailToInput;
+        if (input) { input.value = route.id; }
         runFind();
       });
       trailPaths.append(chip, document.createTextNode(" "));
@@ -348,8 +368,26 @@ function renderPaths(result) {
     return;
   }
   if (!result.paths.length) {
-    const note = el("div", "trail-note", `No chain of screens leads to ${result.to ? result.to.label : "that screen"} from the starting point.`);
+    // The finder says what it knows when it finds nothing: who navigates there, and where the chain breaks.
+    const why = result.noPath;
+    const note = el("div", "trail-note", why && why.summary
+      ? why.summary
+      : `No chain of screens leads to ${result.to ? result.to.label : "that screen"} from the starting point.`);
     trailPaths.appendChild(note);
+    if (why && why.relaxed) {
+      trailPaths.appendChild(el("div", "trail-note", relaxedText(why.relaxed)));
+    }
+    if (why && why.nearestReachable) {
+      const near = why.nearestReachable;
+      trailPaths.appendChild(el("div", "trail-note", `Closest screen the start reaches: ${routeLabel(near.route)}, ${near.hopsToTarget} step${near.hopsToTarget === 1 ? "" : "s"} from the target${near.unverified ? " (through a call whose screen is not known)" : ""}.`));
+    }
+    ((why && why.gaps) || []).forEach((gap) => {
+      const cut = gap.at.lastIndexOf(":");
+      const line = Number(gap.at.slice(cut + 1));
+      if (cut > 0 && Number.isFinite(line)) {
+        trailPaths.appendChild(gapRow(`${gap.callee} leads towards it from an unknown screen`, { path: gap.at.slice(0, cut), line }));
+      }
+    });
     if (result.unattributedIntoTarget.length) {
       trailPaths.appendChild(el("div", "trail-note", "These calls reach it, but the scan could not tell which screen they belong to:"));
       result.unattributedIntoTarget.forEach((edge) => trailPaths.appendChild(gapRow("Navigates here from an unknown screen", edge.source)));
@@ -389,7 +427,8 @@ trailToInput?.addEventListener("keydown", (event) => { if (event.key === "Enter"
 // ---- actions -------------------------------------------------------------------------------------------
 
 scanTrailButton?.addEventListener("click", () => api.scanTrail());
-copyTrailMermaidButton?.addEventListener("click", () => api.copyTrailMermaid([]));
+// No route list: the whole app. A saved trail or a found path sends its own routes.
+copyTrailMermaidButton?.addEventListener("click", () => api.copyTrailMermaid());
 copyTrailPromptButton?.addEventListener("click", () => {
   copyTrailPromptButton.disabled = true;
   copyTrailPromptButton.textContent = "Scanning…";
@@ -400,9 +439,15 @@ bus.on("trailCopied", (message) => {
   const button = message.what === "prompt" ? copyTrailPromptButton : copyTrailMermaidButton;
   const original = message.what === "prompt" ? "Copy AI prompt" : "Copy Mermaid";
   if (!button) { return; }
+  const copied = message.what === "prompt" ? { text: "Copied", title: "" } : mermaidCopiedText(message);
+  const originalTitle = button === copyTrailMermaidButton ? MERMAID_TITLE : button.title;
   button.disabled = false;
-  button.textContent = "Copied";
-  setTimeout(() => { button.textContent = original; }, 1600);
+  button.textContent = copied.text;
+  button.title = copied.title || originalTitle;
+  setTimeout(() => {
+    button.textContent = original;
+    button.title = originalTitle;
+  }, copied.title ? 6000 : 1600);
 });
 
 bus.on("trailError", () => {

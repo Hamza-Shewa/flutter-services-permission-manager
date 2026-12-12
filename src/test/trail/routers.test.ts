@@ -114,4 +114,26 @@ suite("Trail routing packages", () => {
     assert.ok(graph.diagnostics.some((diagnostic) => diagnostic.message.includes("yeet is used but its routes are not read")));
     assert.ok(graph.diagnostics.some((diagnostic) => diagnostic.message.includes("No routes were found")));
   });
+
+  test("says which navigation styles the project uses and how many calls of each were read", async () => {
+    const graph = await scanRouteGraph(path.resolve(fixtures, "../trail_cases/styles"));
+    const styles = Object.fromEntries((graph.navigationStyles ?? []).map((item) => [item.style, `${item.seen} seen, ${item.resolved} resolved, ${item.unresolved} unresolved, ${item.notDrawn} not drawn`]));
+    assert.deepStrictEqual(styles, {
+      declared: "4 seen, 4 resolved, 0 unresolved, 0 not drawn",
+      router: "1 seen, 1 resolved, 0 unresolved, 0 not drawn",
+      helper: "2 seen, 1 resolved, 1 unresolved, 0 not drawn",
+      imperative: "1 seen, 1 resolved, 0 unresolved, 0 not drawn",
+      overlay: "2 seen, 1 resolved, 0 unresolved, 1 not drawn",
+    });
+    // go_router's own API is read in full, and the note says that this is all `full` means.
+    assert.strictEqual(graph.routers[0].support, "full");
+    assert.ok(graph.routers[0].note.includes("navigationStyles"), graph.routers[0].note);
+  });
+
+  test("a helper call whose argument does not start like a route is still read or listed, never lost", async () => {
+    const graph = await scanRouteGraph(path.resolve(fixtures, "../trail_cases/styles"));
+    const helper = graph.edges.filter((candidate) => candidate.callee === "context.pushNavigation").map((candidate) => `${candidate.to} [${candidate.guards.join(" && ")}]`).sort();
+    assert.deepStrictEqual(helper, ["/a [isTravel]", "/b [!isTravel]"]);
+    assert.deepStrictEqual(graph.unresolvedNavigation.map((item) => `${item.callee}(${item.expression})`), ["context.pushNavigation(target)"]);
+  });
 });

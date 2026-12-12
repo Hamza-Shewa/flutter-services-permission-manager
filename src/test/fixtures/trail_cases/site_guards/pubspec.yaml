@@ -1,0 +1,3 @@
+name: site_guards
+dependencies:
+  go_router: ^14.0.0

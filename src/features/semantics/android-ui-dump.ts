@@ -71,6 +71,8 @@ export interface AndroidUiDumpResult {
     merge_identifier_wrappers_with_actionable_children: true;
     include_actionable_nodes_missing_labels_or_identifiers: true;
     separate_embedded_field_actions: true;
+    include_disabled_controls: true;
+    list_other_identified_nodes: true;
   };
   screen: {
     package: string | null;
@@ -92,9 +94,15 @@ export interface AndroidUiDumpResult {
     missing_accessibility_labels: number;
     generic_accessibility_labels: number;
     duplicate_identifiers: number;
+    other_identified_nodes: number;
   };
   controls: AndroidUiControl[];
   embedded_actions: AndroidUiControl[];
+  /**
+   * Nodes that carry an identifier but are not one of the controls above: containers around
+   * several controls, and nodes that export no tap or text action at all.
+   */
+  other_identified_nodes: AndroidUiControl[];
 }
 
 export interface AndroidUiMetadata {
@@ -258,6 +266,9 @@ function flattenNodes(nodes: RawUiNode[]): FlatUiNode[] {
 function nearestIdentifierNode(node: FlatUiNode): FlatUiNode | undefined {
   let current: FlatUiNode | undefined = node;
   while (current) {
+    // An input field's identifier names the field, never a button or tap surface inside it.
+    // The same holds for any ancestor that is listed as a control itself, such as a tappable tile.
+    if (current !== node && (isInput(current) || isControlNode(current))) { return undefined; }
     if (identifier(current.raw["resource-id"])) {
       if (current === node) { return current; }
       if (current.bounds && node.bounds && contains(current.bounds, node.bounds)) {
@@ -275,12 +286,52 @@ function isInput(node: FlatUiNode): boolean {
   return node.raw.class === "android.widget.EditText";
 }
 
+const CONTROL_CLASS = /\.(?:Button|ImageButton|CheckBox|RadioButton|Switch|ToggleButton|SeekBar|Spinner)$/;
+
+/** A disabled control exports no click action, so only its class and `enabled="false"` identify it. */
+function isDisabledControl(node: FlatUiNode): boolean {
+  return node.raw.enabled === "false" && CONTROL_CLASS.test(node.raw.class ?? "");
+}
+
 function isActionable(node: FlatUiNode): boolean {
+  return isOperable(node) || isDisabledControl(node);
+}
+
+function area(bounds: AndroidUiBounds): number {
+  return Math.max(0, bounds.width) * Math.max(0, bounds.height);
+}
+
+function inputAncestor(node: FlatUiNode): FlatUiNode | undefined {
+  let current = node.parent;
+  while (current) {
+    if (isInput(current)) { return current; }
+    current = current.parent;
+  }
+  return undefined;
+}
+
+/**
+ * A clickable child that covers most of its input field is the field's own tap surface (a pin field's
+ * row of boxes, a tap-anywhere detector), not a separate action such as a clear or show-password button.
+ */
+function isOwnHitAreaOfInput(node: FlatUiNode): boolean {
+  const input = inputAncestor(node);
+  if (!input?.bounds || !node.bounds || isInput(node) || identifier(node.raw["resource-id"])) { return false; }
+  return area(node.bounds) * 2 >= area(input.bounds);
+}
+
+/** A node that can be operated now: a disabled control inside a tappable tile does not take the tile's place. */
+function isOperable(node: FlatUiNode): boolean {
   return isInput(node) || bool(node.raw.clickable) || bool(node.raw.checkable) || bool(node.raw["long-clickable"]);
 }
 
 function hasActionableDescendant(node: FlatUiNode): boolean {
-  return node.children.some((child) => isActionable(child) || hasActionableDescendant(child));
+  return node.children.some((child) => isOperable(child) || hasActionableDescendant(child));
+}
+
+/** A node the user operates: an input, or the innermost tappable or disabled control that is not an input's own tap surface. */
+function isControlNode(node: FlatUiNode): boolean {
+  return isActionable(node) && !!node.bounds && (isInput(node) || !hasActionableDescendant(node)) && !isOwnHitAreaOfInput(node);
 }
 
 function contains(outer: AndroidUiBounds, inner: AndroidUiBounds): boolean {
@@ -374,7 +425,8 @@ function parseHierarchy(xml: string): { nodes: FlatUiNode[]; packageName: string
 export function normalizeUiAutomatorDump(xml: string, metadata: AndroidUiMetadata): AndroidUiDumpResult {
   const hierarchy = parseHierarchy(xml);
   const inputs = hierarchy.nodes.filter((node) => isInput(node) && !!node.bounds);
-  const candidates = hierarchy.nodes.filter((node) => isActionable(node) && !!node.bounds && !hasActionableDescendant(node));
+  // An input field stays a control even when it has clickable children (a suffix button, its own tap surface).
+  const candidates = hierarchy.nodes.filter(isControlNode);
   const embeddedNodes = candidates.filter((node) => !isInput(node) && inputs.some((input) => contains(input.bounds!, node.bounds!)));
   const embeddedNodeSet = new Set(embeddedNodes);
   const primaryNodes = candidates.filter((node) => {
@@ -384,8 +436,11 @@ export function normalizeUiAutomatorDump(xml: string, metadata: AndroidUiMetadat
     }
     return true;
   });
+  const reported = new Set<FlatUiNode>();
   const controls = primaryNodes.map((node) => {
     const wrapper = nearestIdentifierNode(node);
+    reported.add(node);
+    if (wrapper) { reported.add(wrapper); }
     const control = toControl(node, wrapper);
     if (control.type === "button" && control.android_class === "android.widget.ImageView" && !control.label) {
       control.note = "Visible image button with no runtime semantics. UIAutomator cannot recover source-only identifiers; rebuild or reinstall the app after adding Semantics.";
@@ -394,22 +449,38 @@ export function normalizeUiAutomatorDump(xml: string, metadata: AndroidUiMetadat
   });
   const embeddedActions = embeddedNodes.map((node) => {
     const owner = inputs.find((input) => contains(input.bounds!, node.bounds!));
-    const control = toControl(node, nearestIdentifierNode(node));
+    const wrapper = nearestIdentifierNode(node);
+    reported.add(node);
+    if (wrapper) { reported.add(wrapper); }
+    const control = toControl(node, wrapper);
     control.type = "input_accessory";
     control.note = `Embedded action for ${identifier(owner?.raw["resource-id"]) ?? "an input field"}; purpose is statically uncertain.`;
     return control;
   });
-  const identifiers = [...controls, ...embeddedActions].map((control) => control.identifier).filter((value): value is string => !!value);
+  const otherIdentified = hierarchy.nodes
+    .filter((node) => !!node.bounds && !!identifier(node.raw["resource-id"]) && !reported.has(node))
+    .map((node) => {
+      const control = toControl(node);
+      control.type = "identified_node";
+      control.note = hasActionableDescendant(node)
+        ? "Container: its identifier is not on a single control. The controls inside it are listed separately."
+        : "No tap or text action is exported on or under this node. Fine for static content; a control here cannot be operated by its identifier.";
+      return control;
+    });
+  const identifiers = [...controls, ...embeddedActions, ...otherIdentified]
+    .map((control) => control.identifier).filter((value): value is string => !!value);
   const counts = new Map<string, number>();
   identifiers.forEach((value) => counts.set(value, (counts.get(value) ?? 0) + 1));
   return {
-    schema_version: 2,
+    schema_version: 3,
     captured_at: metadata.capturedAt ?? new Date().toISOString(),
     source: "adb_uiautomator",
     normalization: {
       merge_identifier_wrappers_with_actionable_children: true,
       include_actionable_nodes_missing_labels_or_identifiers: true,
       separate_embedded_field_actions: true,
+      include_disabled_controls: true,
+      list_other_identified_nodes: true,
     },
     screen: {
       package: metadata.packageName ?? hierarchy.packageName,
@@ -431,9 +502,11 @@ export function normalizeUiAutomatorDump(xml: string, metadata: AndroidUiMetadat
       missing_accessibility_labels: controls.filter((control) => control.audit.accessibility === "missing").length,
       generic_accessibility_labels: controls.filter((control) => control.audit.accessibility === "generic_label").length,
       duplicate_identifiers: [...counts.values()].filter((count) => count > 1).length,
+      other_identified_nodes: otherIdentified.length,
     },
     controls,
     embedded_actions: embeddedActions,
+    other_identified_nodes: otherIdentified,
   };
 }
 
@@ -478,6 +551,85 @@ function yamlLines(value: unknown, indent = 0): string[] {
     });
   }
   return [`${prefix}${yamlScalar(value)}`];
+}
+
+/** What a runtime node with a semantics identifier stands for. */
+export interface RuntimeIdentifiedNode {
+  identifier: string;
+  /**
+   * - `control`: the identified node is itself the input or tappable node,
+   * - `wrapper`: the identifier is on a plain node around exactly one control (how Flutter exports
+   *   `Semantics(identifier:, child: ElevatedButton(...))`); the values below describe that control,
+   * - `container`: several controls sit under the identified node, so it names none of them,
+   * - `passive`: nothing under the node can be tapped or typed into.
+   */
+  role: "control" | "wrapper" | "container" | "passive";
+  /** Control type as in the UI export (`button`, `input_field`, ...); null for containers and passive nodes. */
+  type: string | null;
+  className: string | null;
+  label: string | null;
+  enabled: boolean;
+  clickable: boolean;
+  bounds: AndroidUiBounds | null;
+  controlsInside: number;
+}
+
+/**
+ * Lists every node of a runtime hierarchy that carries a semantics identifier, resolved to the control
+ * it names. Accepts both `uiautomator dump` XML (`<node>` elements) and an Appium page source (elements
+ * named after their class). Returns an empty list when the text is not a UI hierarchy.
+ */
+export function resolveRuntimeIdentifiers(xml: string): RuntimeIdentifiedNode[] {
+  const nodes = parseAnyHierarchy(xml);
+  const controls = nodes.filter(isControlNode);
+  const isInside = (node: FlatUiNode, ancestor: FlatUiNode) => node.path.startsWith(`${ancestor.path}.`);
+  return nodes.filter((node) => identifier(node.raw["resource-id"])).map((node) => {
+    const inside = controls.filter((control) => isInside(control, node));
+    const named = inside.filter((control) => nearestIdentifierNode(control) === node);
+    const control = isControlNode(node) ? node : inside.length === 1 && named.length === 1 ? named[0] : undefined;
+    const subject = control ?? node;
+    return {
+      identifier: identifier(node.raw["resource-id"])!,
+      role: control === node ? "control" : control ? "wrapper" : inside.length > 0 ? "container" : "passive",
+      type: control ? controlType(control) : null,
+      className: clean(subject.raw.class),
+      label: control && isInput(control) ? normalizedFieldText(control).label : labelFor(subject, control ? node : undefined),
+      enabled: subject.raw.enabled !== "false",
+      clickable: bool(subject.raw.clickable),
+      bounds: subject.bounds ?? null,
+      controlsInside: control === node ? 0 : inside.length,
+    };
+  });
+}
+
+/** Parses a hierarchy whatever its elements are called: uiautomator uses `<node>`, Appium the class name. */
+function parseAnyHierarchy(xml: string): FlatUiNode[] {
+  const start = xml.search(/<\?xml|<hierarchy[\s>]/);
+  if (start < 0) { return []; }
+  const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: "", parseAttributeValue: false, trimValues: false });
+  const toRaw = (element: Record<string, unknown>): RawUiNode => {
+    const raw: Record<string, unknown> = {};
+    const children: RawUiNode[] = [];
+    for (const [key, value] of Object.entries(element)) {
+      if (typeof value === "string") {
+        raw[key] = value;
+        continue;
+      }
+      for (const child of Array.isArray(value) ? value : [value]) {
+        if (child && typeof child === "object") { children.push(toRaw(child as Record<string, unknown>)); }
+      }
+    }
+    // Children of different element names come back grouped by name; `index` restores their order.
+    children.sort((left, right) => Number(left.index ?? 0) - Number(right.index ?? 0));
+    return { ...raw, node: children } as RawUiNode;
+  };
+  let hierarchy: unknown;
+  try {
+    hierarchy = (parser.parse(xml.slice(start)) as Record<string, unknown>).hierarchy;
+  } catch {
+    return [];
+  }
+  return hierarchy && typeof hierarchy === "object" ? flattenNodes(toRaw(hierarchy as Record<string, unknown>).node ?? []) : [];
 }
 
 export function serializeAndroidUiDumpYaml(result: AndroidUiDumpResult): string {
