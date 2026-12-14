@@ -161,7 +161,8 @@ const CONSTRAINTS = `Scope and constraints
 - Project widgets were resolved through imports and export barrels; if a name is listed as ambiguous, resolve it yourself before editing. A class from a dependency package can share its name with a project class: check the import before you treat a call as the project widget.
 - Never modify Flutter SDK or dependency-package widgets. Use their own parameters (an identifier parameter, tooltip, decoration, semanticLabel) or a Semantics wrapper around the exact expression. A control the package builds internally cannot be tagged from the app: report it for the package owner.
 - Preserve behavior: const constructors, keys, callbacks, generic types, disabled state, focus, gestures, existing semantics ownership, and tap targets. Change merging/exclusion only narrowly, with a test proving names and actions remain correct.
-- Keep a valid existing identifier exactly as it is: tests may already depend on it. Change one only when it is duplicated, unstable, or attached to the wrong node, and list every rename in the report.
+- Keep a valid existing identifier exactly as it is: tests and QA automation flows may already depend on it. Change one only when it is duplicated, unstable (built from an index, position or localized text), or attached to the wrong node. Before you rename or remove one, look for every consumer you can reach: the repository's tests and integration or Maestro flows, and the QA automation flows through their own tool, not a hand-kept list of protected ids. Record each change in the Rename table (see Report). Renames and removals go in their own commit or pull request, apart from the identifiers you add, so QA can update the flows that use them at the same time. An identifier whose consumers you cannot check stays as it is and is listed as a follow-up.
+- Do not add comments to existing code to mark identifiers as protected or used by tests; the Rename table and the tests carry that.
 - Capture baseline analyze/test results before editing. Format only changed production files, not all of lib/. Keep temporary audit/test artifacts outside the repository when the requested source scope is lib/ only.
 - Work in units that compile: one shared widget with its call sites, then one feature folder at a time. Do not mix unrelated cleanup into the change, and do not spend time on code no route reaches; list it instead.
 - Use small structural edits or Dart-aware parsing. Reopen edited constructors and helpers; comments, nested arguments, aliases and generic callbacks can defeat text-only replacements.`;
@@ -189,7 +190,6 @@ Do this once per widget in the table, in table order. Never wrap a call site of 
      identifier: semanticsIdentifier,
      label: semanticsLabel,
      hint: semanticsHint,
-     textDirection: Directionality.of(context),
      child: <interactive root>,
    )
 
@@ -276,6 +276,7 @@ const RULES = `Identifier rules
 - Name a control after where it is and what it does, in stable lowercase dotted words: <feature>.<screen>.<element>[.<action>], for example auth.login.submit, transfers.confirm.amount_field, cards.limits.save. Follow the project's existing prefix style if it has one. The last words say what the user gets; they never name the widget class or the callback (not gesture_detector.tap, not mobile_text_field.changed, not ink_well_2).
 - Literal identifiers are unique across the whole project.
 - Repeated rows may interpolate a stable domain id, e.g. 'cart.item.\${item.id}.remove'. Never use a list index, localized text, current position, random value, or hashCode. An enum or type value is stable but not unique: two rows of the same kind collide, so add the entity's id. A fixed set written in code (five rating stars, the destinations of a bar, the values of an enum shown once each) has no ids: there the enum value or the fixed position is the identity.
+- Build an interpolated key from the item's own stable id, in lowercase: id.toLowerCase().replaceAll(RegExp(r'[^a-z0-9_]'), '_'). Give it a non-empty fallback from another stable field, and never use an empty string, Key.toString(), hashCode or a list index: never Key.toString() in particular, which turns [<'12'>] into ____12___. Two ids go in two dotted words ('cards.purchase.\${providerId}.\${cardId}'), not joined with an underscore, so their parts cannot run together.
 - Audit runtime repetition, not just duplicate literals in source. A single constructor inside a builder/map can expand to duplicate IDs, and so does a literal inside a row, card or bubble widget that a list builds once per item, however many widget layers lie between the builder and the literal. Scope cards, headers and banner carousels by their owning domain entity; scope attachments by message ID + attachment ID and paged controls by image ID. Existing model IDs are allowed; never generate random values only for semantics.
 - Loading placeholders with empty/sentinel entity IDs must not export duplicate resource IDs. Suppress only placeholder automation tags at the owning leaf boundary; preserve real controls, labels and actions, and document the exception. Do not fabricate entity IDs or exclude an action subtree to hide duplicates.
 - If repeated empty targets have no domain identity and invoke one logical action, ask whether one stable action ID is intended. Preserve all tap targets. Do not disguise list positions as slot names or silently bypass required IDs with null/empty values; intentional suppression needs an explicit reason or user authorization.
@@ -298,7 +299,7 @@ Label and hint rules
 - The phrase is the intent, not the copy. Search visible text and the project's localization catalogs for the equivalent expression and reuse it. Also use MaterialLocalizations for native back/close actions. If none exists, leave that label unresolved and report the file, the control, the phrase, and the localization key/value to add. Never hardcode a new English literal in a multilingual UI, invent a generic unrelated name, or use the identifier as the label. Null/empty unresolved values remain genuine name gaps; they must not be called accessibility-ready just because the argument exists.
 - Semantics.label being null is valid when child Text or SDK semantics already supplies the name. An icon/image-only control still needs a meaningful exported name. Never fill every label mechanically or assume the class always renders its optional text.
 - A tooltip can populate SemanticsData.tooltip while SemanticsData.label stays empty. If an icon control must export its name in label/content-desc, reuse its existing localized tooltip parameter as Semantics.label on the same action boundary; do not add a parallel label API. Keep the visual tooltip. Suppress only duplicate tooltip semantics, for example with a local TooltipTheme copying excludeFromSemantics: true when that explicit label is used; never ExcludeSemantics the IconButton or remove its tap/disabled state. Test both the spoken label and visible tooltip. Preserve working native SDK names unless runtime evidence shows a gap.
-- Every Semantics node with an explicit label or hint sets textDirection: Directionality.of(context) (never a hardcoded TextDirection). In shared widgets, obtain it inside build() and attach it to the same single Semantics node.
+- Do not add textDirection to a Semantics node. A node with a label, hint, value or tooltip already takes its text direction from the ambient Directionality, so passing Directionality.of(context) again changes nothing, and adding it to existing nodes only grows the diff. Set textDirection only where a node must read in a different direction from its surroundings, and check RTL locales as well as LTR.
 - Keep labels short and user-facing; implementation detail belongs in identifiers.`;
 
 const VERIFY = `Phase 4 - Verify
@@ -325,12 +326,15 @@ Check your change against the mistakes made before in projects like this
 - A required identifier on a widget that is tappable only sometimes, answered by callers with empty or meaningless values.
 - A second identifier added to a control that was already identified from its call site or its definition.
 - A valid identifier renamed for style, breaking tests that used it.
+- Identifiers renamed or removed without checking the QA flows that used them, or shipped in the same change as the identifiers added.
+- textDirection written on hundreds of existing Semantics nodes that already inherited it.
 - "Present" in the scan or a green widget test reported as verified on a device.
 
 Report
 - Before/after totals, the shared widgets changed (with the parameters added), the number of call sites updated per widget, wrapper fallbacks used.
 - Every finding left as it was, with the reason: not a control (evidence), blocked, dead code, inside a package, needs a decision.
-- Every identifier renamed or removed, every unresolved localization key, every dynamic identifier and opaque surface left for manual work.
+- Rename table: every identifier renamed or removed, one row each: old identifier | new identifier | file:line | consumers checked. Leave it empty rather than omit it.
+- Every unresolved localization key, every dynamic identifier and opaque surface left for manual work.
 - What was verified how: analyze, tests, rescan, device (which screens), and what was not verified.`;
 
 /** Build the implementation prompt copied from the Semantics tab. */

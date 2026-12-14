@@ -329,6 +329,23 @@ suite("Semantics scanner: only real controls are missing an identifier", () => {
     assert.ok(prompt.includes("A widget that already takes one identifier parameter keeps it"));
   });
 
+  test("the prompt does not ask for edits that change nothing or break existing tests", () => {
+    const prompt = buildSemanticsImplementationPrompt(scan);
+    // Flutter's Semantics already takes the ambient Directionality when it has a label or hint,
+    // so the prompt must not have the agent write it on every node.
+    assert.ok(!prompt.includes("textDirection: Directionality.of(context)"));
+    assert.ok(prompt.includes("Do not add textDirection"));
+    // A renamed or removed identifier is checked against its consumers and shipped on its own.
+    assert.ok(prompt.includes("Rename table"));
+    assert.ok(prompt.includes("old identifier | new identifier | file:line | consumers checked"));
+    assert.ok(prompt.includes("in their own commit or pull request"));
+    // Interpolated ids stay lowercase, never empty, and keep each id in its own dotted word.
+    assert.ok(prompt.includes(".toLowerCase().replaceAll(RegExp(r'[^a-z0-9_]'), '_')"));
+    assert.ok(prompt.includes("never Key.toString()"));
+    // Protection lives in the rename table and the tests, not in comments.
+    assert.ok(prompt.includes("Do not add comments to existing code"));
+  });
+
   test("a long list of shared identifiers still shows rows of every reason", () => {
     const many = JSON.parse(JSON.stringify(scan)) as InteractiveScanResult;
     const all = flattenInteractiveFindings(many);
