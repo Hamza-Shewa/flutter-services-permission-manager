@@ -43,7 +43,7 @@ suite("Semantics scanner and fixer", () => {
     assert.ok(prompt.includes("never \"visitor area button button\""));
     assert.ok(prompt.includes("the localization key/value to add"));
     assert.ok(prompt.includes("Never use a list index"));
-    assert.ok(prompt.includes("textDirection: Directionality.of(context)"));
+    assert.ok(prompt.includes("Do not add textDirection"));
     assert.ok(prompt.includes("adb shell uiautomator dump /sdcard/window.xml"));
     assert.ok(prompt.includes("resource-id"));
     assert.ok(prompt.includes("content-desc"));
